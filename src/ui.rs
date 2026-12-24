@@ -9,7 +9,7 @@ use egui::{
 };
 
 use crate::i18n::{Language, Texts};
-use crate::layout::{Monitor, Others};
+use crate::layout::{Fit, Monitor, Others};
 use crate::vlc::{Player, State};
 
 pub enum Action {
@@ -34,7 +34,8 @@ pub enum Action {
     Brightness(f32),
     ToggleSpan,
     ToggleScreen(String),
-    Perfect(bool),
+    Fit(Fit),
+    CropBars(bool),
     Zoom(f32),
     Reach(f32),
     AudioTrack(i32),
@@ -55,7 +56,8 @@ pub struct View<'a> {
     pub video: Option<usize>,
     pub span_on: bool,
     pub span: &'a BTreeSet<String>,
-    pub perfect: bool,
+    pub fit: Fit,
+    pub crop_bars: bool,
     pub zoom: f32,
     pub error: Option<&'a str>,
 }
@@ -259,19 +261,33 @@ fn screens_menu(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            for (perfect, label) in [(false, t.keep_shape), (true, t.perfect_fit)] {
-                if ui.selectable_label(view.perfect == perfect, label).clicked() {
-                    actions.push(Action::Perfect(perfect));
+            for fit in Fit::ALL {
+                let label = match fit {
+                    Fit::Keep => t.keep_shape,
+                    Fit::Perfect => t.perfect_fit,
+                    Fit::Panorama => t.panorama,
+                };
+                if ui.selectable_label(view.fit == fit, label).clicked() {
+                    actions.push(Action::Fit(fit));
                 }
             }
         });
+        let mut crop_bars = view.crop_bars;
+        let checkbox = ui.checkbox(&mut crop_bars, t.crop_bars);
+        if checkbox.on_hover_text(t.crop_bars_hint).changed() {
+            actions.push(Action::CropBars(crop_bars));
+        }
         ui.spacing_mut().slider_width = 160.0;
         let mut zoom = view.zoom;
         let slider = Slider::new(&mut zoom, 0.0..=1.0).show_value(false).text(t.zoom);
-        if ui.add_enabled(!view.perfect, slider).changed() {
+        if ui.add_enabled(view.fit == Fit::Keep, slider).changed() {
             actions.push(Action::Zoom(zoom));
         }
-        let hint = if view.perfect { t.perfect_hint } else { t.zoom_hint };
+        let hint = match view.fit {
+            Fit::Keep => t.zoom_hint,
+            Fit::Perfect => t.perfect_hint,
+            Fit::Panorama => t.panorama_hint,
+        };
         ui.label(RichText::new(hint).small().weak());
         ui.label(RichText::new(t.span_hint).small().weak());
     });

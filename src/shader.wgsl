@@ -44,6 +44,8 @@ struct Ambient {
     fade: f32,
     digit: u32,      // Nummer in der Bildschirmmitte, 0 = keine
     scale: vec2f,    // nur für das verteilte Bild: Einheiten je Pixel
+    warp: vec4f,     // nur Panorama: Bildmitte, links, rechts, an/aus
+    crop: vec4f,     // gezeigter Teil des Videobilds: links, oben, rechts, unten
 }
 
 @group(1) @binding(0) var<uniform> amb: Ambient;
@@ -110,8 +112,21 @@ fn fs_ambient(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 // Jeder Bildschirm zeigt den Teil des Bilds (src_min..src_max), vor dem er steht.
 @fragment
 fn fs_wall(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-    let uv = (amb.origin + pos.xy * amb.scale - amb.src_min) / (amb.src_max - amb.src_min);
-    let color = textureSampleLevel(tex, samp, uv, 0.0).rgb;
+    let p = amb.origin + pos.xy * amb.scale;
+    var uv = (p - amb.src_min) / (amb.src_max - amb.src_min);
+    if amb.warp.w > 0.0 {
+        // Panorama: von der Mitte aus immer schneller gestreckt, die Ränder bleiben Ränder.
+        let center = amb.warp.x;
+        let right = p.x >= center;
+        let t = (p.x - center) / select(center - amb.src_min.x, amb.src_max.x - center, right);
+        let f = select(amb.warp.y, amb.warp.z, right);
+        let a = abs(t);
+        uv.x = 0.5 + 0.5 * sign(t) * (f * a - (f - 1.0) * a * a);
+    }
+    // Eine halbe Bildzeile Abstand zum Rand, damit die Balken nicht mit einfließen.
+    let half_texel = 0.5 / vec2f(textureDimensions(tex));
+    let at = clamp(mix(amb.crop.xy, amb.crop.zw, uv), amb.crop.xy + half_texel, amb.crop.zw - half_texel);
+    let color = textureSampleLevel(tex, samp, at, 0.0).rgb;
     let inside = all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0));
     return vec4f(select(vec3f(0.0), color * amb.fade, inside), 1.0);
 }

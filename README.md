@@ -1,3 +1,5 @@
+<img src="assets/icon.png" width="112" align="right" alt="AmbiPlayer icon">
+
 # AmbiPlayer
 
 **A lightweight video player for Windows that turns your other monitors into ambient lighting.**
@@ -9,15 +11,16 @@
 
 Watch a video fullscreen on one display and AmbiPlayer blacks out all the others, then lets the
 colours at the edge of the picture glow softly into them. Think of LED backlighting behind a TV,
-rendered on the monitors you already own.
+rendered on the monitors you already own. Or spread the film itself across several of them.
 
 ## Features
 
 - **Multi-monitor ambilight.** Each secondary screen is lit from the side facing the video, with
   a smooth falloff into black. Developed on a four-monitor setup.
 - **Three modes for the other screens.** Ambilight, plain black, or off (left as they are).
-- **One film across several screens.** Alternatively, spread the picture over two or three
-  monitors like a video wall, with ambilight on the remaining ones if you like.
+- **One film across several screens.** Alternatively, spread the picture over your monitors like
+  a video wall: undistorted, stretched to a perfect fit or as a panorama, optionally without the
+  film's black bars. The remaining screens keep their ambilight.
 - **Custom monitor arrangement.** Drag the screens to where they physically stand on your desk,
   independently of the Windows display settings. Each monitor shows its number and a test light
   while you do it.
@@ -78,7 +81,8 @@ ambiplayer.exe [FILE] [--fullscreen] [--mute] [--settings]
 | <kbd>E</kbd> | Settings |
 | <kbd>Esc</kbd> | Leave settings or fullscreen |
 
-Audio tracks and subtitles are selected in the control bar.
+Audio tracks and subtitles are selected in the control bar. The player always starts at 100 %
+volume.
 
 ## One film across several screens
 
@@ -86,7 +90,7 @@ Open **Screens** in the control bar and tick the monitors that should show the p
 <kbd>S</kbd> to use all monitors standing next to the video screen. This takes effect in
 fullscreen. The screens you did not tick keep following the ambilight / black / off setting.
 
-Two ways to map the picture, chosen in the same menu:
+Three ways to map the picture, chosen in the same menu:
 
 - **Keep proportions** (default) never distorts. The **Fill the screens** slider decides between showing
   the whole picture (left) and using every selected screen completely (right). A wide row of
@@ -94,6 +98,13 @@ Two ways to map the picture, chosen in the same menu:
   including subtitles.
 - **Perfect fit** shows the whole picture across the chosen screens and fills each of
   them. Nothing is cut off; the picture is stretched to the shape of the screen arrangement.
+- **Panorama** also shows the whole picture on the full screens, but stretches the middle less and
+  the edges more, so faces on the video screen keep a more natural shape.
+
+Many films carry black bars in the picture itself. **Remove black bars** cuts them off before
+spreading, so a cinema-format film matches a wide row of monitors much better. Subtitles placed
+inside the bars are cut off with them. The bars are removed after about two seconds, and content
+that appears in them brings them back at once.
 
 Monitors differ in pixel density, so the picture is mapped using the physical size each monitor
 reports. A monitor that reports none is assumed to have the density of the main screen.
@@ -104,8 +115,8 @@ Windows' idea of your display layout often differs from how the screens really s
 <kbd>E</kbd> (or **Settings**) and drag each monitor to its real position; they snap to each
 other's edges. Nothing changes in Windows itself.
 
-The same screen offers sliders for the brightness and reach of the light, and the choice of
-language. Settings are saved to `%APPDATA%\AmbiPlayer\settings.txt`. Set the environment variable
+The same screen offers sliders for the brightness and reach of the light, the mode of the other
+screens and the choice of language. Settings are saved to `%APPDATA%\AmbiPlayer\settings.txt`. Set the environment variable
 `AMBIPLAYER_CONFIG` to use a different file.
 
 ## How it works
@@ -117,6 +128,8 @@ language. Settings are saved to `%APPDATA%\AmbiPlayer\settings.txt`. Set the env
 4. For every secondary monitor, the light arriving from the edges of the picture is calculated on
    a coarse grid, based on where that monitor sits in your arrangement. A shader scales it up and
    applies the falloff in a borderless window covering that screen.
+5. When the film is spread, each of those windows instead shows the part of the frame that belongs
+   to its place in the arrangement.
 
 AmbiPlayer looks for VLC in this order: a `vlc` folder next to the executable, the executable's
 folder, the `VLC_DIR` environment variable, then the installed version.
@@ -133,12 +146,15 @@ folder, the `VLC_DIR` environment variable, then the installed version.
 | `src/ui.rs`, `src/settings_ui.rs` | Control bar and settings screen |
 | `src/i18n.rs` | Interface texts (English, German) |
 | `src/platform.rs` | Windows-specific helpers |
+| `build.rs`, `assets/` | Application icon and the script that draws it |
 
 Run the tests with `cargo test`.
 
 ## Known limitations
 
 - Windows only. macOS and Linux are not supported yet.
+- Spreading a film over monitors of different heights cannot line up perfectly in every mode:
+  perfect fit and panorama show small steps at the seams.
 - HDR video has not been tested and may look washed out.
 - 4K playback can use more than 1 GB of memory.
 - The NVIDIA app may mistake the fullscreen windows for a game and show its overlay hint. You can

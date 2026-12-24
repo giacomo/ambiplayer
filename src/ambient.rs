@@ -106,6 +106,16 @@ pub fn perfect_picture(screens: &[Rect], screen: Rect) -> Rect {
     Rect { x: area.x, w: area.w, y: column.y, h: column.h }
 }
 
+/// Panorama: wie „perfekt einpassen“, aber die Mitte wird weniger gestreckt als die Ränder.
+/// `left` und `right` sind die Abstände von der Bildmitte zu den Außenkanten der Bildschirme,
+/// `natural` die halbe Bildbreite ohne Verzerrung. Liefert je Seite, wie viel schneller das
+/// Bild in der Mitte durchlaufen wird als im Schnitt (siehe `fs_wall`). Zwischen 0 und 2
+/// läuft es stetig von der Mitte zum Rand, und in der Mitte passen beide Seiten zusammen.
+pub fn panorama_warp(left: f32, right: f32, natural: f32) -> (f32, f32) {
+    let stretch = (left.max(right) / natural / 1.5).max(1.0);
+    (left / natural / stretch, right / natural / stretch)
+}
+
 /// Ausschnitt ohne schwarze Balken, als Anteile 0..1.
 #[derive(Clone, Copy)]
 pub struct Crop {
@@ -132,10 +142,62 @@ impl Crop {
     }
 }
 
+#[derive(Default)]
+struct Bar {
+    size: f32,
+    least: f32,
+    seen: u32,
+}
+
+impl Bar {
+    fn observe(&mut self, found: f32, hold: u32) {
+        const SAME: f32 = 0.006;
+        if found < self.size - SAME {
+            (self.size, self.seen) = (found, 0);
+        } else if found > self.size + SAME {
+            self.least = if self.seen == 0 { found } else { self.least.min(found) };
+            self.seen += 1;
+            if self.seen >= hold {
+                (self.size, self.seen) = (self.least, 0);
+            }
+        } else {
+            self.seen = 0;
+        }
+    }
+}
+
+/// Balken, die sich vom Bild selbst abschneiden lassen. Anders als beim Licht darf das nicht
+/// bei jeder dunklen Szene springen: Taucht Inhalt in den Balken auf, wird er sofort gezeigt,
+/// mehr abgeschnitten erst, wenn die Balken lange genug da sind.
+#[derive(Default)]
+pub struct SteadyCrop {
+    frames: u32,
+    vertical: Bar,
+    horizontal: Bar,
+}
+
+impl SteadyCrop {
+    fn observe(&mut self, found: Crop) {
+        self.frames = self.frames.saturating_add(1);
+        // Am Anfang eines Films gleich nach gut zwei Sekunden, später erst nach zehn.
+        let hold = if self.frames <= 240 { 48 } else { 240 };
+        self.vertical.observe(found.top, hold);
+        self.horizontal.observe(found.left, hold);
+    }
+
+    pub fn crop(&self) -> Crop {
+        // An der Kante blutet Farbe ins Schwarz, deshalb einen Hauch mehr abschneiden.
+        let trim = |size: f32| if size > 0.0 { size + 0.004 } else { 0.0 };
+        let (s, v) = (trim(self.horizontal.size), trim(self.vertical.size));
+        Crop { left: s, top: v, right: 1.0 - s, bottom: 1.0 - v }
+    }
+}
+
 pub struct LightMap {
     colors: Vec<[f32; 3]>,
     target: Vec<[f32; 3]>,
     pub crop: Crop,
+    pub bars: SteadyCrop,
 }
 
 impl Default for LightMap {
@@ -144,6 +206,7 @@ impl Default for LightMap {
             colors: vec![[0.0; 3]; LIGHT_W * LIGHT_H],
             target: vec![[0.0; 3]; LIGHT_W * LIGHT_H],
             crop: Crop::default(),
+            bars: SteadyCrop::default(),
         }
     }
 }
@@ -195,6 +258,7 @@ impl LightMap {
         }
         if let Some(found) = detect_crop(frame) {
             self.crop = found;
+            self.bars.observe(found);
         }
         let c = self.crop;
         let (x0, y0) = (c.left * w as f32, c.top * h as f32);
@@ -309,6 +373,7 @@ impl LightMap {
         self.target.fill([0.0; 3]);
         self.colors.fill([0.0; 3]);
         self.crop = Crop::default();
+        self.bars = SteadyCrop::default();
     }
 }
 
@@ -362,6 +427,39 @@ mod tests {
             let p = perfect_picture(&screens, screen);
             assert_eq!((p.y, p.h), (0.0, 1200.0));
         }
+    }
+
+    #[test]
+    fn panorama_stretches_the_middle_less() {
+        // Drei Bildschirme: gut doppelt so breit wie das Bild. Die Mitte bleibt bei 1,4-fach.
+        let (l, r) = panorama_warp(2100.0, 2100.0, 1000.0);
+        assert_eq!((l, r), (1.5, 1.5));
+        // Ungleiche Seiten: in der Mitte dieselbe Streckung, sonst gäbe es einen Knick.
+        let (l, r) = panorama_warp(2400.0, 900.0, 900.0);
+        assert!((2400.0 / l - 900.0 / r).abs() < 0.01);
+        assert!(l < 2.0 && r > 0.0);
+        // Passt das Bild ohnehin, wird nichts verzerrt.
+        assert_eq!(panorama_warp(800.0, 800.0, 800.0), (1.0, 1.0));
+    }
+
+    #[test]
+    fn bars_are_removed_late_and_restored_at_once() {
+        let cinema = Crop { left: 0.0, top: 0.128, right: 1.0, bottom: 0.872 };
+        let mut bars = SteadyCrop::default();
+        let feed = |bars: &mut SteadyCrop, crop: Crop, n: u32| (0..n).for_each(|_| bars.observe(crop));
+        feed(&mut bars, cinema, 47);
+        assert_eq!(bars.crop().top, 0.0);
+        feed(&mut bars, cinema, 1);
+        assert!((bars.crop().top - 0.132).abs() < 0.0001);
+        // Inhalt im Balken ist sofort wieder zu sehen.
+        feed(&mut bars, Crop::default(), 1);
+        assert_eq!(bars.crop().top, 0.0);
+        // Später reicht eine kurze dunkle Szene nicht mehr zum Abschneiden.
+        feed(&mut bars, Crop::default(), 300);
+        feed(&mut bars, cinema, 100);
+        assert_eq!(bars.crop().top, 0.0);
+        feed(&mut bars, cinema, 140);
+        assert!((bars.crop().top - 0.132).abs() < 0.0001);
     }
 
     #[test]

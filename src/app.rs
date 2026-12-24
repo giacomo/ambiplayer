@@ -5,18 +5,20 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::monitor::MonitorHandle;
-use winit::platform::windows::{MonitorHandleExtWindows, WindowAttributesExtWindows};
-use winit::window::{Fullscreen, Theme, Window, WindowId, WindowLevel};
+use winit::platform::windows::{
+    IconExtWindows, MonitorHandleExtWindows, WindowAttributesExtWindows,
+};
+use winit::window::{Fullscreen, Icon, Theme, Window, WindowId, WindowLevel};
 
-use crate::ambient::{LightMap, Rect, perfect_picture, span_picture};
+use crate::ambient::{Crop, LightMap, Rect, panorama_warp, perfect_picture, span_picture};
 use crate::gpu::{AmbientSlot, AmbientUniform, Gpu, Surface, begin_black_pass};
 use crate::i18n::Texts;
-use crate::layout::{self, Found, Monitor, Others, Settings};
+use crate::layout::{self, Fit, Found, Monitor, Others, Settings};
 use crate::settings_ui::{self, Canvas, SettingsView};
 use crate::ui::{self, Action};
 use crate::vlc::{Player, State};
@@ -52,7 +54,11 @@ struct Span {
     picture: Rect,
     /// Die beteiligten Bildschirme in echter Größe.
     boxes: Vec<Rect>,
-    perfect: bool,
+    fit: Fit,
+    /// Gezeigter Teil des Videobilds.
+    crop: Crop,
+    /// Für das Panorama, siehe `AmbientUniform::warp`.
+    warp: [f32; 4],
     /// Umriss der beteiligten Bildschirme in echter Größe.
     area: Rect,
     /// Umriss derselben Bildschirme in der Anordnung.
@@ -66,6 +72,11 @@ enum Kind {
     Black,
     /// Einen Teil des Films.
     Film,
+}
+
+/// Das in die EXE eingebettete Icon (Nummer 1, siehe build.rs).
+fn app_icon(size: u32) -> Option<Icon> {
+    Icon::from_resource(1, Some(PhysicalSize::new(size, size))).ok()
 }
 
 struct Overlay {
@@ -450,16 +461,29 @@ impl App {
                 boxes.push(m.physical);
             }
         }
-        let aspect = self.gpu.as_ref()?.video_aspect()?;
-        let perfect = self.settings.perfect;
+        let crop = if self.settings.crop_bars { self.light.bars.crop() } else { Crop::default() };
+        let aspect = self.gpu.as_ref()?.video_aspect()? * (crop.right - crop.left)
+            / (crop.bottom - crop.top);
+        let fit = self.settings.fit;
+        let mut warp = [0.0; 4];
+        if fit == Fit::Panorama {
+            // Die Bildmitte liegt auf dem Videobildschirm, nicht auf einer Fuge.
+            let center = video.physical.x + video.physical.w * 0.5;
+            let natural = perfect_picture(&boxes, video.physical).h * aspect * 0.5;
+            let (left, right) =
+                panorama_warp(center - area.x, area.x + area.w - center, natural);
+            warp = [center, left, right, 1.0];
+        }
         (boxes.len() > 1).then(|| Span {
-            picture: if perfect {
-                area
-            } else {
+            picture: if fit == Fit::Keep {
                 span_picture(area, video.physical, aspect, self.settings.zoom)
+            } else {
+                area
             },
             boxes,
-            perfect,
+            fit,
+            crop,
+            warp,
             area,
             screens,
         })
@@ -467,7 +491,10 @@ impl App {
 
     fn wall_uniform(&self, monitor: &Monitor, span: &Span) -> AmbientUniform {
         let m = monitor.physical;
-        let p = if span.perfect { perfect_picture(&span.boxes, m) } else { span.picture };
+        let p = match span.fit {
+            Fit::Keep => span.picture,
+            Fit::Perfect | Fit::Panorama => perfect_picture(&span.boxes, m),
+        };
         AmbientUniform {
             origin: [m.x, m.y],
             size: [m.w, m.h],
@@ -475,6 +502,8 @@ impl App {
             src_max: [p.x + p.w, p.y + p.h],
             fade: if self.overlays.is_empty() { 1.0 } else { self.fade() },
             scale: [m.w / monitor.real.w, m.h / monitor.real.h],
+            warp: span.warp,
+            crop: [span.crop.left, span.crop.top, span.crop.right, span.crop.bottom],
             ..bytemuck::Zeroable::zeroed()
         }
     }
@@ -487,6 +516,7 @@ impl App {
         if let Some(span) = self.span() {
             // Es leuchten die Bildschirme mit dem Film, mit dem darauf sichtbaren Ausschnitt.
             let visible = span.area.intersect(span.picture).relative_to(span.picture);
+            let visible = span.crop.apply(visible);
             return Some((span.screens, visible.intersect(map).relative_to(map)));
         }
         let screen = self.monitors.get(self.video_monitor()?)?.placed;
@@ -527,6 +557,8 @@ impl App {
             digit: if self.settings_open { monitor.number } else { 0 },
             padding: 0,
             scale: [1.0, 1.0],
+            warp: [0.0; 4],
+            crop: [0.0, 0.0, 1.0, 1.0],
         };
         gpu.render_ambient(&o.surface, &o.slot, &uniform, &light.field(src, window, m));
     }
@@ -628,7 +660,8 @@ impl App {
             video: video_monitor,
             span_on: self.settings.span_on,
             span: &self.settings.span,
-            perfect: self.settings.perfect,
+            fit: self.settings.fit,
+            crop_bars: self.settings.crop_bars,
             zoom: self.settings.zoom,
             error: self.error.as_deref(),
         };
@@ -777,7 +810,8 @@ impl App {
             }
             Action::ToggleSpan => self.apply_span(Self::toggle_span),
             Action::ToggleScreen(id) => self.apply_span(|app| app.toggle_screen(id)),
-            Action::Perfect(on) => self.apply_span(|app| app.settings.perfect = on),
+            Action::Fit(fit) => self.apply_span(|app| app.settings.fit = fit),
+            Action::CropBars(on) => self.apply_span(|app| app.settings.crop_bars = on),
             Action::Zoom(v) => {
                 self.settings.zoom = v;
                 self.redraw_overlays();
@@ -892,6 +926,8 @@ impl ApplicationHandler<UserEvent> for App {
         let attributes = Window::default_attributes()
             .with_title("AmbiPlayer")
             .with_theme(Some(Theme::Dark))
+            .with_window_icon(app_icon(32))
+            .with_taskbar_icon(app_icon(256))
             .with_inner_size(LogicalSize::new(1100.0, 660.0));
         let result = event_loop
             .create_window(attributes)

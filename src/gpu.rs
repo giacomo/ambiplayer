@@ -21,6 +21,8 @@ pub struct AmbientUniform {
     pub digit: u32,
     pub padding: u32,
     pub scale: [f32; 2],
+    pub warp: [f32; 4],
+    pub crop: [f32; 4],
 }
 
 pub struct Surface {
