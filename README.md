@@ -5,6 +5,7 @@
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6)
 ![Rust 1.95+](https://img.shields.io/badge/rust-1.95%2B-orange)
 ![Requires VLC 3 (64-bit)](https://img.shields.io/badge/requires-VLC%203%20(64--bit)-ff8800)
+[![License: GPL v3 or later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 
 Watch a video fullscreen on one display and AmbiPlayer blacks out all the others, then lets the
 colours at the edge of the picture glow softly into them. Think of LED backlighting behind a TV,
@@ -120,3 +121,26 @@ Run the tests with `cargo test`.
 - 4K playback can use more than 1 GB of memory.
 - The NVIDIA app may mistake the fullscreen windows for a game and show its overlay hint. You can
   turn that notification off in the NVIDIA overlay settings.
+
+## Contributing
+
+Contributions are welcome, whether it is a bug report, an idea or a pull request. Testing on other
+monitor setups is especially helpful.
+
+1. Open an issue first if you plan a larger change.
+2. Keep pull requests focused and make sure `cargo test` passes.
+3. New interface texts go into `src/i18n.rs`, in every language.
+
+By contributing you agree that your work is licensed under the same terms as the project.
+
+## License
+
+Copyright (C) 2026 Giacomo Barbalinardo
+
+AmbiPlayer is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version. It is distributed without any warranty. See
+[LICENSE](LICENSE) for the full text.
+
+If you distribute a modified version, you have to make its source code available under the same
+license.
