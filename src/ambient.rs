@@ -1,0 +1,272 @@
+//! Lichtquelle für das Ambilight: ein stark verkleinertes, zeitlich geglättetes
+//! Abbild des Videos ohne schwarze Balken, plus die Geometrie auf dem Desktop.
+
+use crate::vlc::Frame;
+
+const LIGHT_W: usize = 32;
+const LIGHT_H: usize = 18;
+/// Auflösung des Lichtfelds je Nebenbildschirm.
+pub const FIELD_W: usize = 40;
+pub const FIELD_H: usize = 24;
+/// So viele Zellen vom Bildrand aus leuchten.
+const RING: usize = 4;
+
+const BAR_THRESHOLD: u32 = 22;
+
+/// Rechteck in Desktop-Pixeln.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    /// Größtes Rechteck mit dem Seitenverhältnis `aspect`, zentriert in `self`.
+    pub fn fit(self, aspect: f32) -> Rect {
+        let (w, h) = if self.w / self.h > aspect {
+            (self.h * aspect, self.h)
+        } else {
+            (self.w, self.w / aspect)
+        };
+        Rect { x: self.x + (self.w - w) * 0.5, y: self.y + (self.h - h) * 0.5, w, h }
+    }
+
+    /// Kleinster Abstand zweier Rechtecke (0, wenn sie sich berühren).
+    pub fn distance(self, other: Rect) -> f32 {
+        let dx = (other.x - (self.x + self.w)).max(self.x - (other.x + other.w)).max(0.0);
+        let dy = (other.y - (self.y + self.h)).max(self.y - (other.y + other.h)).max(0.0);
+        dx.hypot(dy)
+    }
+}
+
+/// Ausschnitt ohne schwarze Balken, als Anteile 0..1.
+#[derive(Clone, Copy)]
+pub struct Crop {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl Default for Crop {
+    fn default() -> Self {
+        Crop { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0 }
+    }
+}
+
+impl Crop {
+    pub fn apply(self, r: Rect) -> Rect {
+        Rect {
+            x: r.x + r.w * self.left,
+            y: r.y + r.h * self.top,
+            w: r.w * (self.right - self.left),
+            h: r.h * (self.bottom - self.top),
+        }
+    }
+}
+
+pub struct LightMap {
+    colors: Vec<[f32; 3]>,
+    target: Vec<[f32; 3]>,
+    pub crop: Crop,
+}
+
+impl Default for LightMap {
+    fn default() -> Self {
+        Self {
+            colors: vec![[0.0; 3]; LIGHT_W * LIGHT_H],
+            target: vec![[0.0; 3]; LIGHT_W * LIGHT_H],
+            crop: Crop::default(),
+        }
+    }
+}
+
+fn pixel(frame: &Frame, x: usize, y: usize) -> [u8; 3] {
+    let i = y * frame.pitch as usize + x * 4;
+    let p = &frame.data()[i..i + 3];
+    [p[2], p[1], p[0]]
+}
+
+/// Anzahl dunkler Zeilen bzw. Spalten von einer Kante aus (höchstens ein Viertel).
+fn bar_size(len: usize, is_dark: impl Fn(usize) -> bool) -> usize {
+    let limit = len / 4;
+    (0..limit).find(|&i| !is_dark(i)).unwrap_or(limit)
+}
+
+fn detect_crop(frame: &Frame) -> Option<Crop> {
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    let dark = |x: usize, y: usize| pixel(frame, x, y).iter().all(|&c| (c as u32) < BAR_THRESHOLD);
+    // Nur die äußeren Fünftel prüfen: mittig im Balken stehen oft Untertitel.
+    let dark_row = |y: usize| {
+        (0..24).all(|i| {
+            let x = (i * 2 + 1) * w / 240;
+            dark(x, y) && dark(w - 1 - x, y)
+        })
+    };
+    let dark_col = |x: usize| (0..32).all(|i| dark(x, (i * 2 + 1) * h / 64));
+
+    let top = bar_size(h, dark_row);
+    let bottom = bar_size(h, |i| dark_row(h - 1 - i));
+    let left = bar_size(w, dark_col);
+    let right = bar_size(w, |i| dark_col(w - 1 - i));
+
+    // Ein fast komplett schwarzes Bild (Überblendung) sagt nichts über die Balken aus.
+    if (top == h / 4 && bottom == h / 4) || (left == w / 4 && right == w / 4) {
+        return None;
+    }
+    // Balken sind symmetrisch; dunkle Bildinhalte auf nur einer Seite zählen nicht.
+    let v = top.min(bottom) as f32 / h as f32;
+    let s = left.min(right) as f32 / w as f32;
+    Some(Crop { left: s, top: v, right: 1.0 - s, bottom: 1.0 - v })
+}
+
+impl LightMap {
+    pub fn analyze(&mut self, frame: &Frame) {
+        let (w, h) = (frame.width as usize, frame.height as usize);
+        if w < 8 || h < 8 {
+            return;
+        }
+        if let Some(found) = detect_crop(frame) {
+            self.crop = found;
+        }
+        let c = self.crop;
+        let (x0, y0) = (c.left * w as f32, c.top * h as f32);
+        let cell_w = (c.right - c.left) * w as f32 / LIGHT_W as f32;
+        let cell_h = (c.bottom - c.top) * h as f32 / LIGHT_H as f32;
+
+        const TAPS: usize = 8;
+        for (i, out) in self.target.iter_mut().enumerate() {
+            let (cx, cy) = ((i % LIGHT_W) as f32, (i / LIGHT_W) as f32);
+            let mut sum = [0u32; 3];
+            for ty in 0..TAPS {
+                let y = (y0 + (cy + (ty as f32 + 0.5) / TAPS as f32) * cell_h) as usize;
+                for tx in 0..TAPS {
+                    let x = (x0 + (cx + (tx as f32 + 0.5) / TAPS as f32) * cell_w) as usize;
+                    let p = pixel(frame, x.min(w - 1), y.min(h - 1));
+                    for k in 0..3 {
+                        sum[k] += p[k] as u32;
+                    }
+                }
+            }
+            *out = sum.map(|s| s as f32 / (TAPS * TAPS) as f32 / 255.0);
+        }
+    }
+
+    /// Nähert die angezeigten Farben weich dem letzten Bild an.
+    /// Liefert `true`, solange sich noch sichtbar etwas ändert.
+    pub fn smooth(&mut self, dt: f32) -> bool {
+        let k = 1.0 - (-dt / 0.11).exp();
+        let mut moving = false;
+        for (cur, tgt) in self.colors.iter_mut().zip(&self.target) {
+            for i in 0..3 {
+                let diff = tgt[i] - cur[i];
+                moving |= diff.abs() > 1.0 / 255.0;
+                cur[i] += diff * k;
+            }
+        }
+        moving
+    }
+
+    /// Licht, das von den Bildrändern auf den Bildschirm `monitor` fällt (RGBA, FIELD_W x FIELD_H).
+    /// `source` ist das leuchtende Bild; beide in Desktop-Pixeln.
+    pub fn field(&self, source: Rect, monitor: Rect) -> Vec<u8> {
+        // Position, Gewicht und Farbe jeder leuchtenden Randzelle.
+        let lamps: Vec<(f32, f32, f32, [f32; 3])> = (0..LIGHT_W * LIGHT_H)
+            .filter_map(|i| {
+                let (x, y) = (i % LIGHT_W, i / LIGHT_W);
+                let depth = x.min(y).min(LIGHT_W - 1 - x).min(LIGHT_H - 1 - y);
+                (depth < RING).then(|| {
+                    (
+                        source.x + (x as f32 + 0.5) / LIGHT_W as f32 * source.w,
+                        source.y + (y as f32 + 0.5) / LIGHT_H as f32 * source.h,
+                        (-(depth as f32) / 1.5).exp(),
+                        self.colors[i],
+                    )
+                })
+            })
+            .collect();
+
+        let soft = 0.05 * source.w.max(source.h);
+        let inv_soft2 = 1.0 / (soft * soft);
+        let mut out = Vec::with_capacity(FIELD_W * FIELD_H * 4);
+        for gy in 0..FIELD_H {
+            let py = monitor.y + (gy as f32 + 0.5) / FIELD_H as f32 * monitor.h;
+            for gx in 0..FIELD_W {
+                let px = monitor.x + (gx as f32 + 0.5) / FIELD_W as f32 * monitor.w;
+                let mut sum = [0.0f32; 3];
+                let mut total = 0.0;
+                for &(x, y, weight, color) in &lamps {
+                    // Nahe Zellen dominieren; mit wachsendem Abstand mischen sich mehr dazu.
+                    let near = 1.0 / (1.0 + ((px - x).powi(2) + (py - y).powi(2)) * inv_soft2);
+                    let w = weight * near * near;
+                    for k in 0..3 {
+                        sum[k] += color[k] * w;
+                    }
+                    total += w;
+                }
+                let byte = |v: f32| (v / total * 255.0).round().clamp(0.0, 255.0) as u8;
+                out.extend_from_slice(&[byte(sum[0]), byte(sum[1]), byte(sum[2]), 255]);
+            }
+        }
+        out
+    }
+
+    /// Festes Muster zum Prüfen der Anordnung: links rot, rechts blau, oben grün, unten gelb.
+    pub fn test_pattern() -> Self {
+        let mut map = Self::default();
+        for (i, color) in map.colors.iter_mut().enumerate() {
+            let x = (i % LIGHT_W) as f32 / (LIGHT_W - 1) as f32 - 0.5;
+            let y = (i / LIGHT_W) as f32 / (LIGHT_H - 1) as f32 - 0.5;
+            *color = match (x.abs() > y.abs(), x < 0.0, y < 0.0) {
+                (true, true, _) => [1.0, 0.05, 0.05],
+                (true, false, _) => [0.05, 0.25, 1.0],
+                (false, _, true) => [0.05, 1.0, 0.15],
+                (false, _, false) => [1.0, 0.85, 0.05],
+            };
+        }
+        map.target.clone_from(&map.colors);
+        map
+    }
+
+    pub fn clear(&mut self) {
+        self.target.fill([0.0; 3]);
+        self.colors.fill([0.0; 3]);
+        self.crop = Crop::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_letterboxes_wide_video() {
+        let r = Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 }.fit(2.4);
+        assert_eq!((r.x, r.w), (0.0, 1920.0));
+        assert!((r.h - 800.0).abs() < 0.01 && (r.y - 140.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn subtitle_inside_black_bar_is_ignored() {
+        // Kinoformat mit 40 Zeilen Balken oben und unten, unten mittig ein Untertitel.
+        let frame = Frame::from_gray(384, 216, |x, y| {
+            let subtitle = (184..196).contains(&y) && (100..284).contains(&x);
+            if subtitle || (40..176).contains(&y) { 200 } else { 0 }
+        });
+        let crop = detect_crop(&frame).unwrap();
+        assert!((crop.top - 40.0 / 216.0).abs() < 0.001);
+        assert!((crop.bottom - 176.0 / 216.0).abs() < 0.001);
+        assert_eq!((crop.left, crop.right), (0.0, 1.0));
+    }
+
+    #[test]
+    fn distance_between_monitors() {
+        let video = Rect { x: 0.0, y: 0.0, w: 2560.0, h: 1440.0 };
+        let touching = Rect { x: 2560.0, y: 0.0, w: 1600.0, h: 1000.0 };
+        let apart = Rect { x: -2000.0, y: 0.0, w: 1280.0, h: 720.0 };
+        assert_eq!(video.distance(touching), 0.0);
+        assert_eq!(video.distance(apart), 720.0);
+    }
+}

@@ -1,0 +1,217 @@
+//! Bedienleiste (egui).
+
+use egui::{
+    Align, Color32, Frame, Layout, Margin, Panel, Rect, Response, RichText, Sense, Shape, Slider,
+    Stroke, Ui, pos2, vec2,
+};
+
+use crate::vlc::{Player, State};
+
+pub enum Action {
+    Open,
+    TogglePause,
+    Stop,
+    Seek(i64),
+    Volume(i32),
+    ToggleMute,
+    ToggleFullscreen,
+    ToggleAmbilight,
+    OpenSettings,
+    CloseSettings,
+    Preview(bool),
+    ResetLayout,
+    /// Index und neue Position auf der Zeichenfläche.
+    MoveMonitor(usize, f32, f32),
+    /// Index und Einrast-Abstand.
+    DropMonitor(usize, f32),
+    Brightness(f32),
+    Reach(f32),
+    AudioTrack(i32),
+    SubtitleTrack(i32),
+}
+
+pub struct View<'a> {
+    pub player: &'a Player,
+    pub show_controls: bool,
+    pub has_video: bool,
+    pub fullscreen: bool,
+    pub ambilight: bool,
+    pub volume: i32,
+    pub muted: bool,
+    pub monitors: usize,
+    pub error: Option<&'a str>,
+}
+
+fn clock(ms: i64) -> String {
+    let s = ms / 1000;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// Zeichnet die Oberfläche und liefert die Höhe der Leiste in Punkten.
+pub fn draw(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) -> f32 {
+    let height = if view.show_controls { controls(ui, view, actions) } else { 0.0 };
+
+    let message = match view.error {
+        Some(e) => Some(RichText::new(e).color(Color32::from_rgb(255, 140, 120))),
+        None if !view.has_video && view.player.path().is_none() => Some(RichText::new(
+            "Video hierher ziehen oder mit „Öffnen“ (Taste O) wählen\n\n\
+             F Vollbild · Leertaste Pause · Pfeiltasten: spulen und Lautstärke · A Ambilight · E Einstellungen",
+        )),
+        None => None,
+    };
+    if let Some(text) = message {
+        ui.centered_and_justified(|ui| ui.label(text.size(18.0)));
+    }
+    height
+}
+
+fn controls(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) -> f32 {
+    let frame = Frame::new()
+        .fill(Color32::from_black_alpha(210))
+        .inner_margin(Margin::symmetric(12, 8));
+    let panel = Panel::bottom("controls").frame(frame).show_separator_line(false);
+    let response = panel.show(ui, |ui| {
+        seek_row(ui, view, actions);
+        ui.horizontal(|ui| button_row(ui, view, actions));
+    });
+    response.response.rect.height()
+}
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Play,
+    Pause,
+    Stop,
+    Speaker,
+    Muted,
+}
+
+/// Knopf mit selbst gezeichnetem Symbol (die eingebaute Schrift hat keine).
+fn icon_button(ui: &mut Ui, icon: Icon) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(30.0, 20.0), Sense::click());
+    let style = ui.style().interact(&response);
+    let painter = ui.painter();
+    painter.rect_filled(rect, style.corner_radius, style.weak_bg_fill);
+
+    let color = style.fg_stroke.color;
+    let c = rect.center();
+    let at = |x: f32, y: f32| pos2(c.x + x, c.y + y);
+    let fill = |points| painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+    let bar = |x0, x1| {
+        painter.rect_filled(Rect::from_min_max(at(x0, -5.0), at(x1, 5.0)), 0.0, color)
+    };
+    match icon {
+        Icon::Play => {
+            fill(vec![at(-4.0, -6.0), at(6.0, 0.0), at(-4.0, 6.0)]);
+        }
+        Icon::Pause => {
+            bar(-5.0, -2.0);
+            bar(2.0, 5.0);
+        }
+        Icon::Stop => {
+            bar(-5.0, 5.0);
+        }
+        Icon::Speaker | Icon::Muted => {
+            painter.rect_filled(Rect::from_min_max(at(-7.0, -2.5), at(-3.0, 2.5)), 0.0, color);
+            fill(vec![at(-3.0, -2.5), at(1.0, -6.0), at(1.0, 6.0), at(-3.0, 2.5)]);
+            let line = Stroke::new(1.5, color);
+            if let Icon::Muted = icon {
+                painter.line_segment([at(3.0, -3.0), at(8.0, 3.0)], line);
+                painter.line_segment([at(3.0, 3.0), at(8.0, -3.0)], line);
+            } else {
+                painter.line_segment([at(3.5, -3.0), at(3.5, 3.0)], line);
+                painter.line_segment([at(6.5, -5.0), at(6.5, 5.0)], line);
+            }
+        }
+    }
+    response
+}
+
+fn seek_row(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
+    let length = view.player.length_ms();
+    let time = view.player.time_ms().min(length);
+    ui.horizontal(|ui| {
+        ui.monospace(clock(time));
+        ui.spacing_mut().slider_width = (ui.available_width() - 80.0).max(60.0);
+        let mut position = time as f64;
+        let slider = Slider::new(&mut position, 0.0..=length.max(1) as f64)
+            .show_value(false)
+            .trailing_fill(true);
+        if ui.add_enabled(length > 0, slider).changed() {
+            actions.push(Action::Seek(position as i64));
+        }
+        ui.monospace(clock(length));
+    });
+}
+
+fn button_row(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
+    if ui.button("Öffnen").clicked() {
+        actions.push(Action::Open);
+    }
+    let playing = matches!(view.player.state(), State::Playing | State::Loading);
+    let icon = if playing { Icon::Pause } else { Icon::Play };
+    if icon_button(ui, icon).on_hover_text("Leertaste").clicked() {
+        actions.push(Action::TogglePause);
+    }
+    if icon_button(ui, Icon::Stop).on_hover_text("Stopp").clicked() {
+        actions.push(Action::Stop);
+    }
+
+    ui.separator();
+    let icon = if view.muted { Icon::Muted } else { Icon::Speaker };
+    if icon_button(ui, icon).on_hover_text("Stumm (M)").clicked() {
+        actions.push(Action::ToggleMute);
+    }
+    let mut volume = view.volume;
+    ui.spacing_mut().slider_width = 90.0;
+    if ui.add(Slider::new(&mut volume, 0..=150).suffix(" %")).changed() {
+        actions.push(Action::Volume(volume));
+    }
+
+    ui.separator();
+    ui.menu_button("Tonspur", |ui| {
+        let (current, tracks) = view.player.audio_tracks();
+        track_list(ui, current, tracks, actions, Action::AudioTrack);
+    });
+    ui.menu_button("Untertitel", |ui| {
+        let (current, tracks) = view.player.subtitle_tracks();
+        track_list(ui, current, tracks, actions, Action::SubtitleTrack);
+    });
+
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let label = if view.fullscreen { "Fenster" } else { "Vollbild" };
+        if ui.button(label).on_hover_text("F oder Doppelklick").clicked() {
+            actions.push(Action::ToggleFullscreen);
+        }
+        if ui.button("Einstellungen").on_hover_text("Monitore anordnen (E)").clicked() {
+            actions.push(Action::OpenSettings);
+        }
+        let mut on = view.ambilight;
+        let text = format!("Ambilight ({} Monitore)", view.monitors);
+        if ui.checkbox(&mut on, text).on_hover_text("A – wirkt im Vollbild").changed() {
+            actions.push(Action::ToggleAmbilight);
+        }
+    });
+}
+
+fn track_list(
+    ui: &mut Ui,
+    current: i32,
+    tracks: Vec<(i32, String)>,
+    actions: &mut Vec<Action>,
+    make: fn(i32) -> Action,
+) {
+    if tracks.is_empty() {
+        ui.label("keine vorhanden");
+    }
+    for (id, name) in tracks {
+        if ui.radio(id == current, name).clicked() {
+            actions.push(make(id));
+            ui.close();
+        }
+    }
+}

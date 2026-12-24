@@ -1,0 +1,83 @@
+//! Kleine Windows-Helfer.
+
+use std::path::PathBuf;
+
+use windows_sys::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
+use windows_sys::Win32::System::Power::{
+    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+};
+use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(Some(0)).collect()
+}
+
+pub fn vlc_install_dir() -> Option<PathBuf> {
+    let key = wide("SOFTWARE\\VideoLAN\\VLC");
+    let value = wide("InstallDir");
+    let mut buf = [0u16; 512];
+    let mut size = size_of_val(&buf) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
+    Some(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
+}
+
+/// Hardware-Kennung des Bildschirms an einem Anschluss wie `\\.\DISPLAY1`.
+pub fn monitor_id(device_name: &str) -> Option<String> {
+    const EDD_GET_DEVICE_INTERFACE_NAME: u32 = 1;
+    let name = wide(device_name);
+    let mut device: DISPLAY_DEVICEW = unsafe { std::mem::zeroed() };
+    device.cb = size_of::<DISPLAY_DEVICEW>() as u32;
+    let ok = unsafe {
+        EnumDisplayDevicesW(name.as_ptr(), 0, &mut device, EDD_GET_DEVICE_INTERFACE_NAME)
+    };
+    let len = device.DeviceID.iter().position(|&c| c == 0).unwrap_or(0);
+    (ok != 0 && len > 0).then(|| String::from_utf16_lossy(&device.DeviceID[..len]))
+}
+
+/// Verhindert während der Wiedergabe Bildschirmschoner und Standby.
+pub fn keep_awake(on: bool) {
+    let flags = if on {
+        ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED
+    } else {
+        ES_CONTINUOUS
+    };
+    unsafe { SetThreadExecutionState(flags) };
+}
+
+pub fn error_box(message: &str) {
+    let text = wide(message);
+    let title = wide("AmbiPlayer");
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR)
+    };
+}
+
+/// Gibt Warnungen der Grafikbibliotheken auf stderr aus (z. B. `ambiplayer.exe 2> log.txt`).
+pub struct StderrLog;
+
+impl log::Log for StderrLog {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Warn
+    }
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!("{} {}: {}", record.level(), record.target(), record.args());
+        }
+    }
+    fn flush(&self) {}
+}
