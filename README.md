@@ -147,8 +147,18 @@ folder, the `VLC_DIR` environment variable, then the installed version.
 | `src/i18n.rs` | Interface texts (English, German) |
 | `src/platform.rs` | Windows-specific helpers |
 | `build.rs`, `assets/` | Application icon and the script that draws it |
+| `scripts/package.py` | Builds the release zip |
 
 Run the tests with `cargo test`.
+
+## Building a release
+
+```powershell
+python scripts/package.py
+```
+
+This builds an executable that needs no Visual C++ runtime, and packs it together with the license
+and the notices of all used libraries into `target/dist/`. It requires Python 3.8 or newer.
 
 ## Known limitations
 
