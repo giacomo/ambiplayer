@@ -147,18 +147,25 @@ folder, the `VLC_DIR` environment variable, then the installed version.
 | `src/i18n.rs` | Interface texts (English, German) |
 | `src/platform.rs` | Windows-specific helpers |
 | `build.rs`, `assets/` | Application icon and the script that draws it |
-| `scripts/package.py` | Builds the release zip |
+| `scripts/`, `release.cmd` | Packaging and publishing releases |
 
 Run the tests with `cargo test`.
 
-## Building a release
+## Making a release
 
 ```powershell
-python scripts/package.py
+.\release patch      # 0.1.0 -> 0.1.1
+.\release minor      # 0.1.0 -> 0.2.0
+.\release major      # 0.1.0 -> 1.0.0
 ```
 
-This builds an executable that needs no Visual C++ runtime, and packs it together with the license
-and the notices of all used libraries into `target/dist/`. It requires Python 3.8 or newer.
+One command raises the version number, runs the tests, builds, commits, tags, pushes and publishes
+the GitHub release with the changes since the previous one. It needs a clean `main` branch, Python
+3.8 or newer and a signed-in [GitHub CLI](https://cli.github.com/). Add `--dry-run` to try it
+without committing or publishing anything.
+
+To only build the zip into `target/dist/`, run `python scripts/package.py`. The executable in it
+needs no Visual C++ runtime, and the license and the notices of all used libraries are included.
 
 ## Known limitations
 

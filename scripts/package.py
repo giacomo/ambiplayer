@@ -111,8 +111,10 @@ def main():
         z.write(ROOT / "LICENSE", f"{name}/LICENSE.txt")
         z.write(ROOT / "README.md", f"{name}/README.md")
         z.writestr(f"{name}/THIRD-PARTY-LICENSES.txt", third_party)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     print(archive)
-    print("sha256", hashlib.sha256(archive.read_bytes()).hexdigest())
+    print("sha256", digest)
+    return archive, digest
 
 
 if __name__ == "__main__":
