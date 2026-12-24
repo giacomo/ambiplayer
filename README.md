@@ -1,58 +1,121 @@
 # AmbiPlayer
 
-Ein kleiner Videoplayer für Windows mit Ambilight auf mehreren Monitoren.
+**A lightweight video player for Windows that turns your other monitors into ambient lighting.**
 
-Läuft das Video im Vollbild auf einem Bildschirm, werden die übrigen schwarz und das Licht
-vom Videorand scheint weich in sie hinein. Abgespielt wird alles, was VLC kann, auch MKV.
+![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6)
+![Rust 1.95+](https://img.shields.io/badge/rust-1.95%2B-orange)
+![Requires VLC 3 (64-bit)](https://img.shields.io/badge/requires-VLC%203%20(64--bit)-ff8800)
 
-## Voraussetzungen
+Watch a video fullscreen on one display and AmbiPlayer blacks out all the others, then lets the
+colours at the edge of the picture glow softly into them. Think of LED backlighting behind a TV,
+rendered on the monitors you already own.
 
-- Windows mit DirectX-12-fähiger Grafikkarte
-- [VLC](https://www.videolan.org/) 3.x in der 64-Bit-Version (AmbiPlayer nutzt dessen `libvlc.dll`)
-- zum Bauen: Rust 1.95 oder neuer mit MSVC-Toolchain
+> **Note:** The user interface is currently in German.
 
-VLC wird in dieser Reihenfolge gesucht: Ordner `vlc` neben der exe, Ordner der exe,
-Umgebungsvariable `VLC_DIR`, die installierte Version.
+## Features
 
-## Bauen und starten
+- **Multi-monitor ambilight.** Each secondary screen is lit from the side facing the video, with
+  a smooth falloff into black. Developed on a four-monitor setup.
+- **Custom monitor arrangement.** Drag the screens to where they physically stand on your desk,
+  independently of the Windows display settings. Each monitor shows its number and a test light
+  while you do it.
+- **Plays what VLC plays.** MKV, MP4, AVI, WebM and many more, with audio track and subtitle
+  selection.
+- **Black bar detection.** Letterboxed films light the room with the picture, not with the black
+  bars, even when subtitles sit inside them.
+- **Stays out of the way.** Controls and mouse pointer hide after 5 seconds in fullscreen, and
+  the other screens are released as soon as you switch to another program.
 
-```
+## Requirements
+
+- Windows (developed and tested on Windows 11)
+- A graphics card with DirectX 12 support
+- [VLC media player](https://www.videolan.org/) 3.x, **64-bit**. AmbiPlayer uses its
+  `libvlc.dll` for decoding and audio output.
+- To build from source: [Rust](https://rustup.rs/) 1.95 or newer with the MSVC toolchain
+
+## Getting started
+
+```powershell
+git clone https://github.com/giacomo/ambiplayer.git
+cd ambiplayer
 cargo build --release
-target\release\ambiplayer.exe [Datei] [--fullscreen] [--mute] [--einstellungen]
+.\target\release\ambiplayer.exe
 ```
 
-Tests: `cargo test`
+Open a video with the **Öffnen** (Open) button or drag a file onto the window, then press
+<kbd>F</kbd> for fullscreen.
 
-## Bedienung
+### Command line
 
-| Taste | Funktion |
+```
+ambiplayer.exe [FILE] [--fullscreen] [--mute] [--einstellungen]
+```
+
+| Option | Effect |
 |---|---|
-| O, oder Datei ins Fenster ziehen | Video öffnen |
-| F oder Doppelklick | Vollbild |
-| Leertaste | Pause |
-| ← → | 5 Sekunden spulen |
-| Bild↓ / Bild↑ | 1 Minute zurück / vor |
-| ↑ ↓ | Lautstärke |
-| M | stumm |
-| A | Ambilight an/aus |
-| E | Einstellungen |
-| Esc | Einstellungen bzw. Vollbild verlassen |
+| `--fullscreen` | Start in fullscreen |
+| `--mute` | Start muted |
+| `--einstellungen` | Open the settings screen on start |
 
-Tonspur und Untertitel werden unten in der Leiste gewählt. Im Vollbild blenden Leiste und
-Mauszeiger nach 5 Sekunden aus. Wechselt man in ein anderes Programm, werden die
-Nebenbildschirme wieder frei.
+## Controls
 
-## Monitore anordnen
+| Input | Action |
+|---|---|
+| <kbd>O</kbd> or drag and drop | Open a video |
+| <kbd>F</kbd> or double-click | Toggle fullscreen |
+| <kbd>Space</kbd> | Play / pause |
+| <kbd>←</kbd> <kbd>→</kbd> | Seek 5 seconds |
+| <kbd>Page Down</kbd> / <kbd>Page Up</kbd> | Seek 1 minute back / forward |
+| <kbd>↑</kbd> <kbd>↓</kbd> | Volume |
+| <kbd>M</kbd> | Mute |
+| <kbd>A</kbd> | Toggle ambilight |
+| <kbd>E</kbd> | Settings |
+| <kbd>Esc</kbd> | Leave settings or fullscreen |
 
-In den Einstellungen lassen sich die Bildschirme mit der Maus so hinziehen, wie sie wirklich
-stehen, unabhängig von der Anordnung in Windows. Solange die Einstellungen offen sind, zeigt
-jeder Bildschirm seine Nummer und ein Testlicht (links rot, rechts blau, oben grün, unten gelb).
+Audio tracks (**Tonspur**) and subtitles (**Untertitel**) are selected in the control bar.
 
-Dort werden auch Helligkeit und Reichweite des Lichts eingestellt. Gespeichert wird in
-`%APPDATA%\AmbiPlayer\einstellungen.txt`.
+## Setting up your monitors
 
-## Bekannte Einschränkungen
+Windows' idea of your display layout often differs from how the screens really stand. Press
+<kbd>E</kbd> (or **Einstellungen**) and drag each monitor to its real position; they snap to each
+other's edges. Nothing changes in Windows itself.
 
-- HDR-Videos sind nicht getestet und könnten blass wirken.
-- Die NVIDIA-App kann die Vollbildfenster für ein Spiel halten und ihren Overlay-Hinweis zeigen.
-  Er lässt sich in den Benachrichtigungen des NVIDIA-Overlays abschalten.
+The same screen offers sliders for brightness (**Helligkeit**) and reach (**Reichweite**) of the
+light. Settings are saved to `%APPDATA%\AmbiPlayer\einstellungen.txt`. Set the environment variable
+`AMBIPLAYER_CONFIG` to use a different file.
+
+## How it works
+
+1. **libVLC** decodes the video into memory through its video callbacks and handles audio.
+2. The frame is drawn with **wgpu** (DirectX 12); the controls are built with **egui**.
+3. The picture is reduced to a small colour map, black bars are cropped and changes are smoothed
+   over time.
+4. For every secondary monitor, the light arriving from the edges of the picture is calculated on
+   a coarse grid, based on where that monitor sits in your arrangement. A shader scales it up and
+   applies the falloff in a borderless window covering that screen.
+
+AmbiPlayer looks for VLC in this order: a `vlc` folder next to the executable, the executable's
+folder, the `VLC_DIR` environment variable, then the installed version.
+
+## Project layout
+
+| File | Responsibility |
+|---|---|
+| `src/app.rs` | Windows, input and application flow |
+| `src/vlc.rs` | libVLC bindings and frame handover |
+| `src/ambient.rs` | Colour analysis and light calculation |
+| `src/layout.rs` | Monitor arrangement and saved settings |
+| `src/gpu.rs`, `src/shader.wgsl` | Rendering |
+| `src/ui.rs`, `src/settings_ui.rs` | Control bar and settings screen |
+| `src/platform.rs` | Windows-specific helpers |
+
+Run the tests with `cargo test`.
+
+## Known limitations
+
+- Windows only. macOS and Linux are not supported yet.
+- HDR video has not been tested and may look washed out.
+- 4K playback can use more than 1 GB of memory.
+- The NVIDIA app may mistake the fullscreen windows for a game and show its overlay hint. You can
+  turn that notification off in the NVIDIA overlay settings.
