@@ -10,8 +10,6 @@ Watch a video fullscreen on one display and AmbiPlayer blacks out all the others
 colours at the edge of the picture glow softly into them. Think of LED backlighting behind a TV,
 rendered on the monitors you already own.
 
-> **Note:** The user interface is currently in German.
-
 ## Features
 
 - **Multi-monitor ambilight.** Each secondary screen is lit from the side facing the video, with
@@ -23,6 +21,8 @@ rendered on the monitors you already own.
   selection.
 - **Black bar detection.** Letterboxed films light the room with the picture, not with the black
   bars, even when subtitles sit inside them.
+- **English and German.** The interface is English by default; switch the language in the
+  settings.
 - **Stays out of the way.** Controls and mouse pointer hide after 5 seconds in fullscreen, and
   the other screens are released as soon as you switch to another program.
 
@@ -43,20 +43,20 @@ cargo build --release
 .\target\release\ambiplayer.exe
 ```
 
-Open a video with the **Öffnen** (Open) button or drag a file onto the window, then press
+Open a video with the **Open** button or drag a file onto the window, then press
 <kbd>F</kbd> for fullscreen.
 
 ### Command line
 
 ```
-ambiplayer.exe [FILE] [--fullscreen] [--mute] [--einstellungen]
+ambiplayer.exe [FILE] [--fullscreen] [--mute] [--settings]
 ```
 
 | Option | Effect |
 |---|---|
 | `--fullscreen` | Start in fullscreen |
 | `--mute` | Start muted |
-| `--einstellungen` | Open the settings screen on start |
+| `--settings` | Open the settings screen on start |
 
 ## Controls
 
@@ -73,16 +73,16 @@ ambiplayer.exe [FILE] [--fullscreen] [--mute] [--einstellungen]
 | <kbd>E</kbd> | Settings |
 | <kbd>Esc</kbd> | Leave settings or fullscreen |
 
-Audio tracks (**Tonspur**) and subtitles (**Untertitel**) are selected in the control bar.
+Audio tracks and subtitles are selected in the control bar.
 
 ## Setting up your monitors
 
 Windows' idea of your display layout often differs from how the screens really stand. Press
-<kbd>E</kbd> (or **Einstellungen**) and drag each monitor to its real position; they snap to each
+<kbd>E</kbd> (or **Settings**) and drag each monitor to its real position; they snap to each
 other's edges. Nothing changes in Windows itself.
 
-The same screen offers sliders for brightness (**Helligkeit**) and reach (**Reichweite**) of the
-light. Settings are saved to `%APPDATA%\AmbiPlayer\einstellungen.txt`. Set the environment variable
+The same screen offers sliders for the brightness and reach of the light, and the choice of
+language. Settings are saved to `%APPDATA%\AmbiPlayer\settings.txt`. Set the environment variable
 `AMBIPLAYER_CONFIG` to use a different file.
 
 ## How it works
@@ -108,6 +108,7 @@ folder, the `VLC_DIR` environment variable, then the installed version.
 | `src/layout.rs` | Monitor arrangement and saved settings |
 | `src/gpu.rs`, `src/shader.wgsl` | Rendering |
 | `src/ui.rs`, `src/settings_ui.rs` | Control bar and settings screen |
+| `src/i18n.rs` | Interface texts (English, German) |
 | `src/platform.rs` | Windows-specific helpers |
 
 Run the tests with `cargo test`.

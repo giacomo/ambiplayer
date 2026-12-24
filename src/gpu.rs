@@ -98,7 +98,7 @@ impl Gpu {
             compatible_surface: Some(&surface),
             ..Default::default()
         }))
-        .map_err(|e| format!("Keine Grafikkarte gefunden: {e}"))?;
+        .map_err(|e| e.to_string())?;
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
                 .map_err(|e| e.to_string())?;
@@ -211,7 +211,7 @@ impl Gpu {
         let caps = surface.get_capabilities(&self.adapter);
         let mut config = surface
             .get_default_config(&self.adapter, size.width.max(1), size.height.max(1))
-            .expect("Fenster wird von der Grafikkarte nicht unterstützt");
+            .expect("surface not supported by the graphics adapter");
         config.format = self.format;
         // Mailbox blockiert nicht: Bildschirme mit 60 und 165 Hz bremsen sich nicht gegenseitig.
         config.present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {

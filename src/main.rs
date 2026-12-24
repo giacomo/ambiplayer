@@ -1,12 +1,13 @@
 //! AmbiPlayer: kleiner Videoplayer mit Ambilight auf den übrigen Bildschirmen.
 //!
-//! Aufruf: ambiplayer.exe [Datei] [--fullscreen] [--mute] [--einstellungen]
+//! Aufruf: ambiplayer.exe [Datei] [--fullscreen] [--mute] [--settings]
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ambient;
 mod app;
 mod gpu;
+mod i18n;
 mod layout;
 mod platform;
 mod settings_ui;
@@ -26,7 +27,7 @@ fn main() {
         match arg.to_str() {
             Some("--fullscreen") => options.fullscreen = true,
             Some("--mute") => options.muted = true,
-            Some("--einstellungen") => options.settings = true,
+            Some("--settings") => options.settings = true,
             _ => options.file = Some(arg.into()),
         }
     }
@@ -37,10 +38,12 @@ fn main() {
         .expect("Ereignisschleife");
     let proxy = event_loop.create_proxy();
 
+    let settings = layout::Settings::load();
     let frames = proxy.clone();
-    let player = match vlc::Player::new(Box::new(move || {
+    let notify = Box::new(move || {
         let _ = frames.send_event(UserEvent::Frame);
-    })) {
+    });
+    let player = match vlc::Player::new(notify, settings.language.texts()) {
         Ok(player) => player,
         Err(e) => {
             platform::error_box(&e);
@@ -48,7 +51,7 @@ fn main() {
         }
     };
 
-    let mut app = App::new(proxy, options, player);
+    let mut app = App::new(proxy, options, player, settings);
     if let Err(e) = event_loop.run_app(&mut app) {
         platform::error_box(&e.to_string());
     }

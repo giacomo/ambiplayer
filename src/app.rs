@@ -15,6 +15,7 @@ use winit::window::{Fullscreen, Theme, Window, WindowId, WindowLevel};
 
 use crate::ambient::{LightMap, Rect};
 use crate::gpu::{AmbientSlot, AmbientUniform, Gpu, Surface, begin_black_pass};
+use crate::i18n::Texts;
 use crate::layout::{self, Monitor, Settings};
 use crate::settings_ui::{self, Canvas, SettingsView};
 use crate::ui::{self, Action};
@@ -106,7 +107,12 @@ fn monitor_rect(m: &MonitorHandle) -> Rect {
 }
 
 impl App {
-    pub fn new(proxy: EventLoopProxy<UserEvent>, options: Options, player: Player) -> Self {
+    pub fn new(
+        proxy: EventLoopProxy<UserEvent>,
+        options: Options,
+        player: Player,
+        settings: Settings,
+    ) -> Self {
         let now = Instant::now();
         let muted = options.muted;
         Self {
@@ -117,7 +123,7 @@ impl App {
             gpu: None,
             player,
             light: LightMap::default(),
-            settings: Settings::load(),
+            settings,
             monitors: Vec::new(),
             settings_open: false,
             preview: true,
@@ -147,6 +153,10 @@ impl App {
         }
     }
 
+    fn texts(&self) -> &'static Texts {
+        self.settings.language.texts()
+    }
+
     fn window(&self) -> Option<&Arc<Window>> {
         self.main.as_ref().map(|m| &m.surface.window)
     }
@@ -165,7 +175,7 @@ impl App {
 
     fn open(&mut self, path: PathBuf) {
         self.error = None;
-        match self.player.open(&path) {
+        match self.player.open(&path, self.texts()) {
             Ok(()) => {
                 if let Some(gpu) = &mut self.gpu {
                     gpu.clear_video();
@@ -187,17 +197,18 @@ impl App {
             return;
         }
         let proxy = self.proxy.clone();
+        let t = self.texts();
         std::thread::spawn(move || {
             let file = rfd::FileDialog::new()
-                .set_title("Video öffnen")
+                .set_title(t.open_video)
                 .add_filter(
-                    "Videos",
+                    t.videos,
                     &[
                         "mkv", "mp4", "avi", "mov", "webm", "m4v", "wmv", "flv", "ts", "m2ts",
                         "mpg", "mpeg", "ogv", "3gp", "vob",
                     ],
                 )
-                .add_filter("Alle Dateien", &["*"])
+                .add_filter(t.all_files, &["*"])
                 .pick_file();
             let _ = proxy.send_event(UserEvent::Picked(file));
         });
@@ -285,7 +296,7 @@ impl App {
                     // Erst jetzt nach vorne holen: Vollbild + „immer oben“ schon beim
                     // Erzeugen lässt DirectX die Swapchain ablehnen.
                     surface.window.set_window_level(WindowLevel::AlwaysOnTop);
-                    eprintln!("Ambilight auf Monitor {}: {real:?}", monitor.number);
+                    eprintln!("ambilight on monitor {}: {real:?}", monitor.number);
                     self.overlays.push(Overlay {
                         surface,
                         slot: gpu.create_ambient_slot(),
@@ -293,7 +304,7 @@ impl App {
                         real,
                     });
                 }
-                Err(e) => eprintln!("Ambilight-Fenster fehlgeschlagen: {e}"),
+                Err(e) => eprintln!("ambilight window failed: {e}"),
             }
         }
         self.overlays_since = Instant::now();
@@ -437,11 +448,13 @@ impl App {
     fn render_main(&mut self, event_loop: &ActiveEventLoop) {
         let show_controls = self.controls_visible();
         let video_monitor = self.video_monitor();
+        let texts = self.texts();
         let (Some(main), Some(gpu)) = (&mut self.main, &self.gpu) else { return };
         let window = main.surface.window.clone();
 
         let input = main.state.take_egui_input(&window);
         let view = ui::View {
+            texts,
             player: &self.player,
             show_controls,
             has_video: gpu.video_aspect().is_some(),
@@ -453,6 +466,7 @@ impl App {
             error: self.error.as_deref(),
         };
         let settings_view = self.settings_open.then(|| SettingsView {
+            language: self.settings.language,
             monitors: &self.monitors,
             video: video_monitor,
             preview: self.preview,
@@ -571,6 +585,12 @@ impl App {
                 self.redraw_overlays();
             }
             Action::OpenSettings => self.open_settings(true),
+            Action::Language(language) => {
+                self.settings.language = language;
+                self.settings.save();
+                // A message in the old language would be confusing.
+                self.error = None;
+            }
             Action::CloseSettings => self.open_settings(false),
             Action::Preview(on) => {
                 self.preview = on;
@@ -636,7 +656,7 @@ impl App {
                 self.player.apply_volume(self.volume, self.muted);
             }
             if state == State::Error {
-                self.error = Some("VLC konnte diese Datei nicht abspielen.".into());
+                self.error = Some(self.texts().cannot_play.into());
             }
             crate::platform::keep_awake(state == State::Playing);
             self.redraw_main();
@@ -687,7 +707,8 @@ impl ApplicationHandler<UserEvent> for App {
         let (gpu, surface) = match result {
             Ok(v) => v,
             Err(e) => {
-                crate::platform::error_box(&e);
+                let message = format!("{}: {e}", self.texts().no_graphics);
+                crate::platform::error_box(&message);
                 event_loop.exit();
                 return;
             }
@@ -716,7 +737,7 @@ impl ApplicationHandler<UserEvent> for App {
         self.advance_light();
         self.refresh_monitors(event_loop);
         for m in &self.monitors {
-            eprintln!("Monitor {}: Windows {:?}, Anordnung {:?}", m.number, m.real, m.placed);
+            eprintln!("monitor {}: Windows {:?}, arranged {:?}", m.number, m.real, m.placed);
         }
 
         if let Some(file) = self.options.file.take() {

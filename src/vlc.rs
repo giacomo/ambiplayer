@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library};
 
+use crate::i18n::Texts;
+
 type Handle = *mut c_void;
 
 #[repr(C)]
@@ -290,25 +292,23 @@ fn find_vlc_dir() -> Option<PathBuf> {
 }
 
 impl Player {
-    pub fn new(notify: Box<dyn Fn() + Send + Sync>) -> Result<Self, String> {
-        let dir = find_vlc_dir().ok_or(
-            "VLC wurde nicht gefunden. Bitte VLC (64-Bit) von videolan.org installieren.",
-        )?;
+    pub fn new(notify: Box<dyn Fn() + Send + Sync>, texts: &Texts) -> Result<Self, String> {
+        let dir = find_vlc_dir().ok_or(texts.vlc_missing)?;
         let lib = unsafe {
             Library::load_with_flags(dir.join("libvlc.dll"), LOAD_WITH_ALTERED_SEARCH_PATH)
         }
-        .map_err(|e| format!("libvlc.dll konnte nicht geladen werden (64-Bit-VLC nötig): {e}"))?;
+        .map_err(|e| format!("{}: {e}", texts.vlc_load_failed))?;
         let api = unsafe { Api::load(&lib)? };
 
         let args = [c"--no-video-title-show", c"--quiet", c"--no-snapshot-preview"];
         let argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
         let instance = unsafe { (api.libvlc_new)(argv.len() as c_int, argv.as_ptr()) };
         if instance.is_null() {
-            return Err("libVLC ließ sich nicht initialisieren.".into());
+            return Err(texts.vlc_init_failed.into());
         }
         let player = unsafe { (api.libvlc_media_player_new)(instance) };
         if player.is_null() {
-            return Err("VLC-Player ließ sich nicht erzeugen.".into());
+            return Err(texts.vlc_init_failed.into());
         }
 
         let shared = Arc::new(Shared {
@@ -337,19 +337,19 @@ impl Player {
         self.shared.max_height.store(height, Ordering::Relaxed);
     }
 
-    pub fn open(&mut self, path: &Path) -> Result<(), String> {
+    pub fn open(&mut self, path: &Path, texts: &Texts) -> Result<(), String> {
         let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
         if !absolute.is_file() {
-            return Err(format!("Datei nicht gefunden: {}", absolute.display()));
+            return Err(format!("{}: {}", texts.file_not_found, absolute.display()));
         }
-        let text = absolute.to_str().ok_or("Ungültiger Dateiname")?;
+        let text = absolute.to_str().ok_or(texts.invalid_file_name)?;
         let c_path = CString::new(text).map_err(|e| e.to_string())?;
 
         self.stop();
         unsafe {
             let media = (self.api.libvlc_media_new_path)(self.instance, c_path.as_ptr());
             if media.is_null() {
-                return Err("VLC kann diese Datei nicht öffnen.".into());
+                return Err(texts.cannot_open.into());
             }
             self.release_media();
             self.media = media;
@@ -357,7 +357,7 @@ impl Player {
             (self.api.libvlc_media_player_set_media)(self.player, media);
             self.path = Some(absolute);
             if (self.api.libvlc_media_player_play)(self.player) != 0 {
-                return Err("Wiedergabe konnte nicht gestartet werden.".into());
+                return Err(texts.cannot_start.into());
             }
         }
         Ok(())

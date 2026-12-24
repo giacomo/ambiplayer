@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::ambient::Rect;
+use crate::i18n::Language;
 
 /// Ein angeschlossener Bildschirm.
 #[derive(Clone, Debug)]
@@ -18,6 +19,7 @@ pub struct Monitor {
 }
 
 pub struct Settings {
+    pub language: Language,
     pub brightness: f32,
     pub reach: f32,
     pub ambilight: bool,
@@ -27,7 +29,13 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { brightness: 0.9, reach: 0.65, ambilight: true, positions: BTreeMap::new() }
+        Self {
+            language: Language::default(),
+            brightness: 0.9,
+            reach: 0.65,
+            ambilight: true,
+            positions: BTreeMap::new(),
+        }
     }
 }
 
@@ -36,13 +44,17 @@ fn config_path() -> Option<PathBuf> {
         return Some(path.into());
     }
     let base = std::env::var_os("APPDATA")?;
-    Some(PathBuf::from(base).join("AmbiPlayer").join("einstellungen.txt"))
+    Some(PathBuf::from(base).join("AmbiPlayer").join("settings.txt"))
 }
 
 impl Settings {
     pub fn load() -> Self {
         config_path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|p| {
+                // Earlier versions used a German file name next to it.
+                let old = p.with_file_name("einstellungen.txt");
+                std::fs::read_to_string(&p).or_else(|_| std::fs::read_to_string(old)).ok()
+            })
             .map(|text| Self::parse(&text))
             .unwrap_or_default()
     }
@@ -53,7 +65,7 @@ impl Settings {
             let _ = std::fs::create_dir_all(dir);
         }
         if let Err(e) = std::fs::write(&path, self.serialize()) {
-            eprintln!("Einstellungen nicht gespeichert: {e}");
+            eprintln!("settings not saved: {e}");
         }
     }
 
@@ -63,8 +75,10 @@ impl Settings {
             let Some((key, value)) = line.split_once('=') else { continue };
             let number = value.trim().parse::<f32>().ok().filter(|v| v.is_finite());
             match key {
-                "helligkeit" => s.brightness = number.unwrap_or(s.brightness).clamp(0.0, 2.0),
-                "reichweite" => s.reach = number.unwrap_or(s.reach).clamp(0.15, 1.5),
+                "language" => s.language = Language::from_code(value.trim()).unwrap_or_default(),
+                // The German keys come from earlier versions.
+                "brightness" | "helligkeit" => s.brightness = number.unwrap_or(s.brightness).clamp(0.0, 2.0),
+                "reach" | "reichweite" => s.reach = number.unwrap_or(s.reach).clamp(0.15, 1.5),
                 "ambilight" => s.ambilight = value.trim() != "0",
                 "monitor" => {
                     let mut parts = value.split('\t');
@@ -82,8 +96,11 @@ impl Settings {
 
     fn serialize(&self) -> String {
         let mut out = format!(
-            "helligkeit={}\nreichweite={}\nambilight={}\n",
-            self.brightness, self.reach, self.ambilight as u8
+            "language={}\nbrightness={}\nreach={}\nambilight={}\n",
+            self.language.code(),
+            self.brightness,
+            self.reach,
+            self.ambilight as u8
         );
         for (id, (x, y)) in &self.positions {
             out += &format!("monitor={id}\t{x}\t{y}\n");
@@ -176,11 +193,24 @@ mod tests {
 
     #[test]
     fn settings_survive_a_round_trip() {
-        let mut s = Settings { brightness: 1.25, ambilight: false, ..Settings::default() };
+        let mut s = Settings {
+            language: Language::German,
+            brightness: 1.25,
+            ambilight: false,
+            ..Settings::default()
+        };
         s.positions.insert(r"\\?\DISPLAY#ABC#1&2".into(), (-1280.0, 2160.0));
         let back = Settings::parse(&s.serialize());
         assert_eq!((back.brightness, back.ambilight), (1.25, false));
         assert_eq!(back.positions, s.positions);
+        assert_eq!(back.language, Language::German);
+    }
+
+    #[test]
+    fn file_from_an_earlier_version_is_still_read() {
+        let s = Settings::parse("helligkeit=1.5\nreichweite=0.4\nmonitor=a\t10\t20\n");
+        assert_eq!((s.brightness, s.reach, s.language), (1.5, 0.4, Language::English));
+        assert_eq!(s.positions["a"], (10.0, 20.0));
     }
 
     #[test]

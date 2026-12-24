@@ -5,6 +5,7 @@ use egui::{
     Stroke, Ui, pos2, vec2,
 };
 
+use crate::i18n::{Language, Texts};
 use crate::vlc::{Player, State};
 
 pub enum Action {
@@ -17,6 +18,7 @@ pub enum Action {
     ToggleFullscreen,
     ToggleAmbilight,
     OpenSettings,
+    Language(Language),
     CloseSettings,
     Preview(bool),
     ResetLayout,
@@ -31,6 +33,7 @@ pub enum Action {
 }
 
 pub struct View<'a> {
+    pub texts: &'static Texts,
     pub player: &'a Player,
     pub show_controls: bool,
     pub has_video: bool,
@@ -57,10 +60,9 @@ pub fn draw(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) -> f32 {
 
     let message = match view.error {
         Some(e) => Some(RichText::new(e).color(Color32::from_rgb(255, 140, 120))),
-        None if !view.has_video && view.player.path().is_none() => Some(RichText::new(
-            "Video hierher ziehen oder mit „Öffnen“ (Taste O) wählen\n\n\
-             F Vollbild · Leertaste Pause · Pfeiltasten: spulen und Lautstärke · A Ambilight · E Einstellungen",
-        )),
+        None if !view.has_video && view.player.path().is_none() => {
+            Some(RichText::new(format!("{}\n\n{}", view.texts.drop_hint, view.texts.key_hint)))
+        }
         None => None,
     };
     if let Some(text) = message {
@@ -149,21 +151,22 @@ fn seek_row(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
 }
 
 fn button_row(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
-    if ui.button("Öffnen").clicked() {
+    let t = view.texts;
+    if ui.button(t.open).clicked() {
         actions.push(Action::Open);
     }
     let playing = matches!(view.player.state(), State::Playing | State::Loading);
     let icon = if playing { Icon::Pause } else { Icon::Play };
-    if icon_button(ui, icon).on_hover_text("Leertaste").clicked() {
+    if icon_button(ui, icon).on_hover_text(t.space_key).clicked() {
         actions.push(Action::TogglePause);
     }
-    if icon_button(ui, Icon::Stop).on_hover_text("Stopp").clicked() {
+    if icon_button(ui, Icon::Stop).on_hover_text(t.stop).clicked() {
         actions.push(Action::Stop);
     }
 
     ui.separator();
     let icon = if view.muted { Icon::Muted } else { Icon::Speaker };
-    if icon_button(ui, icon).on_hover_text("Stumm (M)").clicked() {
+    if icon_button(ui, icon).on_hover_text(t.mute_hint).clicked() {
         actions.push(Action::ToggleMute);
     }
     let mut volume = view.volume;
@@ -173,26 +176,26 @@ fn button_row(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
     }
 
     ui.separator();
-    ui.menu_button("Tonspur", |ui| {
+    ui.menu_button(t.audio_track, |ui| {
         let (current, tracks) = view.player.audio_tracks();
-        track_list(ui, current, tracks, actions, Action::AudioTrack);
+        track_list(ui, t, current, tracks, actions, Action::AudioTrack);
     });
-    ui.menu_button("Untertitel", |ui| {
+    ui.menu_button(t.subtitles, |ui| {
         let (current, tracks) = view.player.subtitle_tracks();
-        track_list(ui, current, tracks, actions, Action::SubtitleTrack);
+        track_list(ui, t, current, tracks, actions, Action::SubtitleTrack);
     });
 
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        let label = if view.fullscreen { "Fenster" } else { "Vollbild" };
-        if ui.button(label).on_hover_text("F oder Doppelklick").clicked() {
+        let label = if view.fullscreen { t.window } else { t.fullscreen };
+        if ui.button(label).on_hover_text(t.fullscreen_hint).clicked() {
             actions.push(Action::ToggleFullscreen);
         }
-        if ui.button("Einstellungen").on_hover_text("Monitore anordnen (E)").clicked() {
+        if ui.button(t.settings).on_hover_text(t.settings_hint).clicked() {
             actions.push(Action::OpenSettings);
         }
         let mut on = view.ambilight;
-        let text = format!("Ambilight ({} Monitore)", view.monitors);
-        if ui.checkbox(&mut on, text).on_hover_text("A – wirkt im Vollbild").changed() {
+        let text = format!("Ambilight ({} {})", view.monitors, t.monitors);
+        if ui.checkbox(&mut on, text).on_hover_text(t.ambilight_hint).changed() {
             actions.push(Action::ToggleAmbilight);
         }
     });
@@ -200,13 +203,14 @@ fn button_row(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
 
 fn track_list(
     ui: &mut Ui,
+    texts: &Texts,
     current: i32,
     tracks: Vec<(i32, String)>,
     actions: &mut Vec<Action>,
     make: fn(i32) -> Action,
 ) {
     if tracks.is_empty() {
-        ui.label("keine vorhanden");
+        ui.label(texts.no_tracks);
     }
     for (id, name) in tracks {
         if ui.radio(id == current, name).clicked() {

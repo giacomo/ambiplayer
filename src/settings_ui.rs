@@ -5,10 +5,12 @@ use egui::{
     Vec2, pos2, vec2,
 };
 
+use crate::i18n::Language;
 use crate::layout::Monitor;
 use crate::ui::Action;
 
 pub struct SettingsView<'a> {
+    pub language: Language,
     pub monitors: &'a [Monitor],
     /// Index des Bildschirms, auf dem das Video läuft.
     pub video: Option<usize>,
@@ -47,49 +49,53 @@ impl Canvas {
 }
 
 pub fn draw(ui: &mut Ui, view: &SettingsView, canvas: &mut Option<Canvas>, actions: &mut Vec<Action>) {
+    let t = view.language.texts();
     let dark = Color32::from_rgb(18, 18, 22);
     let bar = Frame::new().fill(dark).inner_margin(Margin::symmetric(16, 10));
 
     Panel::top("settings_head").frame(bar).show(ui, |ui| {
-        ui.heading("Monitore anordnen");
-        ui.label(
-            "Ziehe die Bildschirme mit der Maus so hin, wie sie wirklich stehen. \
-             An Windows ändert sich dadurch nichts.",
-        );
+        ui.heading(t.arrange_title);
+        ui.label(t.arrange_help);
     });
 
     Panel::bottom("settings_foot").frame(bar).show(ui, |ui| {
         ui.spacing_mut().slider_width = 220.0;
         ui.horizontal(|ui| {
             let mut brightness = view.brightness;
-            if ui.add(Slider::new(&mut brightness, 0.0..=2.0).text("Helligkeit")).changed() {
+            if ui.add(Slider::new(&mut brightness, 0.0..=2.0).text(t.brightness)).changed() {
                 actions.push(Action::Brightness(brightness));
             }
             ui.add_space(24.0);
             let mut reach = view.reach;
-            if ui.add(Slider::new(&mut reach, 0.15..=1.5).text("Reichweite")).changed() {
+            if ui.add(Slider::new(&mut reach, 0.15..=1.5).text(t.reach)).changed() {
                 actions.push(Action::Reach(reach));
             }
         });
         ui.horizontal(|ui| {
             let mut ambilight = view.ambilight;
-            if ui.checkbox(&mut ambilight, "Ambilight im Vollbild").changed() {
+            if ui.checkbox(&mut ambilight, t.ambilight_in_fullscreen).changed() {
                 actions.push(Action::ToggleAmbilight);
             }
             ui.add_space(12.0);
             let mut preview = view.preview;
-            let text = "Nummern und Testlicht auf den anderen Bildschirmen zeigen";
-            if ui.checkbox(&mut preview, text).changed() {
+            if ui.checkbox(&mut preview, t.show_preview).changed() {
                 actions.push(Action::Preview(preview));
             }
         });
         ui.horizontal(|ui| {
-            if ui.button("Anordnung wie in Windows").clicked() {
+            if ui.button(t.reset_layout).clicked() {
                 *canvas = None;
                 actions.push(Action::ResetLayout);
             }
-            if ui.button("Fertig (Esc)").clicked() {
+            if ui.button(t.done).clicked() {
                 actions.push(Action::CloseSettings);
+            }
+            ui.add_space(24.0);
+            ui.label(t.language);
+            for language in Language::ALL {
+                if ui.selectable_label(view.language == language, language.name()).clicked() {
+                    actions.push(Action::Language(language));
+                }
             }
         });
     });
@@ -174,6 +180,7 @@ mod tests {
         let monitors =
             [monitor(1, 0.0, 0.0, 3840.0, 2160.0), monitor(4, -1280.0, 1598.0, 1280.0, 400.0)];
         let view = SettingsView {
+            language: Language::English,
             monitors: &monitors,
             video: Some(0),
             preview: false,

@@ -1,0 +1,176 @@
+//! All user-visible text. A new language is one more `Texts` constant; the compiler makes sure
+//! that nothing is missing.
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Language {
+    #[default]
+    English,
+    German,
+}
+
+impl Language {
+    pub const ALL: [Language; 2] = [Language::English, Language::German];
+
+    /// Value stored in the settings file.
+    pub fn code(self) -> &'static str {
+        match self {
+            Language::English => "en",
+            Language::German => "de",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.code() == code)
+    }
+
+    /// Name of the language in that language.
+    pub fn name(self) -> &'static str {
+        match self {
+            Language::English => "English",
+            Language::German => "Deutsch",
+        }
+    }
+
+    pub fn texts(self) -> &'static Texts {
+        match self {
+            Language::English => &ENGLISH,
+            Language::German => &GERMAN,
+        }
+    }
+}
+
+pub struct Texts {
+    // Player
+    pub drop_hint: &'static str,
+    pub key_hint: &'static str,
+    pub open: &'static str,
+    pub space_key: &'static str,
+    pub stop: &'static str,
+    pub mute_hint: &'static str,
+    pub audio_track: &'static str,
+    pub subtitles: &'static str,
+    pub no_tracks: &'static str,
+    pub fullscreen: &'static str,
+    pub window: &'static str,
+    pub fullscreen_hint: &'static str,
+    pub settings: &'static str,
+    pub settings_hint: &'static str,
+    /// Used as "Ambilight (4 monitors)".
+    pub monitors: &'static str,
+    pub ambilight_hint: &'static str,
+
+    // Settings screen
+    pub arrange_title: &'static str,
+    pub arrange_help: &'static str,
+    pub brightness: &'static str,
+    pub reach: &'static str,
+    pub ambilight_in_fullscreen: &'static str,
+    pub show_preview: &'static str,
+    pub reset_layout: &'static str,
+    pub done: &'static str,
+    pub language: &'static str,
+
+    // File dialog
+    pub open_video: &'static str,
+    pub videos: &'static str,
+    pub all_files: &'static str,
+
+    // Errors
+    pub vlc_missing: &'static str,
+    pub vlc_load_failed: &'static str,
+    pub vlc_init_failed: &'static str,
+    pub file_not_found: &'static str,
+    pub invalid_file_name: &'static str,
+    pub cannot_open: &'static str,
+    pub cannot_start: &'static str,
+    pub cannot_play: &'static str,
+    pub no_graphics: &'static str,
+}
+
+const ENGLISH: Texts = Texts {
+    drop_hint: "Drop a video here or choose one with “Open” (key O)",
+    key_hint: "F fullscreen · Space pause · Arrow keys: seek and volume · A ambilight · E settings",
+    open: "Open",
+    space_key: "Space",
+    stop: "Stop",
+    mute_hint: "Mute (M)",
+    audio_track: "Audio",
+    subtitles: "Subtitles",
+    no_tracks: "none available",
+    fullscreen: "Fullscreen",
+    window: "Window",
+    fullscreen_hint: "F or double-click",
+    settings: "Settings",
+    settings_hint: "Arrange monitors (E)",
+    monitors: "monitors",
+    ambilight_hint: "A – active in fullscreen",
+
+    arrange_title: "Arrange monitors",
+    arrange_help: "Drag the screens with the mouse to where they really stand. \
+                   This does not change anything in Windows.",
+    brightness: "Brightness",
+    reach: "Reach",
+    ambilight_in_fullscreen: "Ambilight in fullscreen",
+    show_preview: "Show numbers and test light on the other screens",
+    reset_layout: "Use the Windows layout",
+    done: "Done (Esc)",
+    language: "Language",
+
+    open_video: "Open video",
+    videos: "Videos",
+    all_files: "All files",
+
+    vlc_missing: "VLC was not found. Please install the 64-bit version from videolan.org.",
+    vlc_load_failed: "libvlc.dll could not be loaded (64-bit VLC required)",
+    vlc_init_failed: "libVLC could not be initialised.",
+    file_not_found: "File not found",
+    invalid_file_name: "Invalid file name",
+    cannot_open: "VLC cannot open this file.",
+    cannot_start: "Playback could not be started.",
+    cannot_play: "VLC could not play this file.",
+    no_graphics: "Graphics could not be initialised",
+};
+
+const GERMAN: Texts = Texts {
+    drop_hint: "Video hierher ziehen oder mit „Öffnen“ (Taste O) wählen",
+    key_hint: "F Vollbild · Leertaste Pause · Pfeiltasten: spulen und Lautstärke · A Ambilight · E Einstellungen",
+    open: "Öffnen",
+    space_key: "Leertaste",
+    stop: "Stopp",
+    mute_hint: "Stumm (M)",
+    audio_track: "Tonspur",
+    subtitles: "Untertitel",
+    no_tracks: "keine vorhanden",
+    fullscreen: "Vollbild",
+    window: "Fenster",
+    fullscreen_hint: "F oder Doppelklick",
+    settings: "Einstellungen",
+    settings_hint: "Monitore anordnen (E)",
+    monitors: "Monitore",
+    ambilight_hint: "A – wirkt im Vollbild",
+
+    arrange_title: "Monitore anordnen",
+    arrange_help: "Ziehe die Bildschirme mit der Maus so hin, wie sie wirklich stehen. \
+                   An Windows ändert sich dadurch nichts.",
+    brightness: "Helligkeit",
+    reach: "Reichweite",
+    ambilight_in_fullscreen: "Ambilight im Vollbild",
+    show_preview: "Nummern und Testlicht auf den anderen Bildschirmen zeigen",
+    reset_layout: "Anordnung wie in Windows",
+    done: "Fertig (Esc)",
+    language: "Sprache",
+
+    open_video: "Video öffnen",
+    videos: "Videos",
+    all_files: "Alle Dateien",
+
+    vlc_missing: "VLC wurde nicht gefunden. Bitte die 64-Bit-Version von videolan.org installieren.",
+    vlc_load_failed: "libvlc.dll konnte nicht geladen werden (64-Bit-VLC nötig)",
+    vlc_init_failed: "libVLC ließ sich nicht initialisieren.",
+    file_not_found: "Datei nicht gefunden",
+    invalid_file_name: "Ungültiger Dateiname",
+    cannot_open: "VLC kann diese Datei nicht öffnen.",
+    cannot_start: "Wiedergabe konnte nicht gestartet werden.",
+    cannot_play: "VLC konnte diese Datei nicht abspielen.",
+    no_graphics: "Die Grafik ließ sich nicht initialisieren",
+};
