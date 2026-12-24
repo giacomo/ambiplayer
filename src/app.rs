@@ -13,7 +13,7 @@ use winit::monitor::MonitorHandle;
 use winit::platform::windows::{MonitorHandleExtWindows, WindowAttributesExtWindows};
 use winit::window::{Fullscreen, Theme, Window, WindowId, WindowLevel};
 
-use crate::ambient::{LightMap, Rect, span_picture};
+use crate::ambient::{LightMap, Rect, perfect_picture, span_picture};
 use crate::gpu::{AmbientSlot, AmbientUniform, Gpu, Surface, begin_black_pass};
 use crate::i18n::Texts;
 use crate::layout::{self, Found, Monitor, Others, Settings};
@@ -50,6 +50,9 @@ struct Main {
 struct Span {
     /// Ganzes Bild in echter Größe; reicht beim Füllen über die Bildschirme hinaus.
     picture: Rect,
+    /// Die beteiligten Bildschirme in echter Größe.
+    boxes: Vec<Rect>,
+    perfect: bool,
     /// Umriss der beteiligten Bildschirme in echter Größe.
     area: Rect,
     /// Umriss derselben Bildschirme in der Anordnung.
@@ -439,24 +442,32 @@ impl App {
         let video = self.monitors.get(self.video_monitor()?)?;
         let mut area = video.physical;
         let mut screens = video.placed;
-        let mut any = false;
+        let mut boxes = vec![video.physical];
         for m in &self.monitors {
             if m.real != video.real && self.spanned(&m.id) {
                 area = area.union(m.physical);
                 screens = screens.union(m.placed);
-                any = true;
+                boxes.push(m.physical);
             }
         }
         let aspect = self.gpu.as_ref()?.video_aspect()?;
-        any.then(|| Span {
-            picture: span_picture(area, video.physical, aspect, self.settings.zoom),
+        let perfect = self.settings.perfect;
+        (boxes.len() > 1).then(|| Span {
+            picture: if perfect {
+                area
+            } else {
+                span_picture(area, video.physical, aspect, self.settings.zoom)
+            },
+            boxes,
+            perfect,
             area,
             screens,
         })
     }
 
     fn wall_uniform(&self, monitor: &Monitor, span: &Span) -> AmbientUniform {
-        let (m, p) = (monitor.physical, span.picture);
+        let m = monitor.physical;
+        let p = if span.perfect { perfect_picture(&span.boxes, m) } else { span.picture };
         AmbientUniform {
             origin: [m.x, m.y],
             size: [m.w, m.h],
@@ -617,6 +628,7 @@ impl App {
             video: video_monitor,
             span_on: self.settings.span_on,
             span: &self.settings.span,
+            perfect: self.settings.perfect,
             zoom: self.settings.zoom,
             error: self.error.as_deref(),
         };
@@ -765,6 +777,7 @@ impl App {
             }
             Action::ToggleSpan => self.apply_span(Self::toggle_span),
             Action::ToggleScreen(id) => self.apply_span(|app| app.toggle_screen(id)),
+            Action::Perfect(on) => self.apply_span(|app| app.settings.perfect = on),
             Action::Zoom(v) => {
                 self.settings.zoom = v;
                 self.redraw_overlays();

@@ -34,6 +34,7 @@ pub enum Action {
     Brightness(f32),
     ToggleSpan,
     ToggleScreen(String),
+    Perfect(bool),
     Zoom(f32),
     Reach(f32),
     AudioTrack(i32),
@@ -54,6 +55,7 @@ pub struct View<'a> {
     pub video: Option<usize>,
     pub span_on: bool,
     pub span: &'a BTreeSet<String>,
+    pub perfect: bool,
     pub zoom: f32,
     pub error: Option<&'a str>,
 }
@@ -256,12 +258,21 @@ fn screens_menu(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
             }
         }
         ui.separator();
+        ui.horizontal(|ui| {
+            for (perfect, label) in [(false, t.keep_shape), (true, t.perfect_fit)] {
+                if ui.selectable_label(view.perfect == perfect, label).clicked() {
+                    actions.push(Action::Perfect(perfect));
+                }
+            }
+        });
         ui.spacing_mut().slider_width = 160.0;
         let mut zoom = view.zoom;
         let slider = Slider::new(&mut zoom, 0.0..=1.0).show_value(false).text(t.zoom);
-        if ui.add(slider).changed() {
+        if ui.add_enabled(!view.perfect, slider).changed() {
             actions.push(Action::Zoom(zoom));
         }
+        let hint = if view.perfect { t.perfect_hint } else { t.zoom_hint };
+        ui.label(RichText::new(hint).small().weak());
         ui.label(RichText::new(t.span_hint).small().weak());
     });
 }

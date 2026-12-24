@@ -66,6 +66,10 @@ pub struct Texts {
     pub show_film_on: &'static str,
     pub monitor: &'static str,
     pub zoom: &'static str,
+    pub perfect_fit: &'static str,
+    pub keep_shape: &'static str,
+    pub perfect_hint: &'static str,
+    pub zoom_hint: &'static str,
     pub span_hint: &'static str,
 
     // Settings screen
@@ -120,7 +124,11 @@ const ENGLISH: Texts = Texts {
     show_film_on: "Show the film on",
     monitor: "Monitor",
     zoom: "Fill the screens",
-    span_hint: "Fullscreen only, S switches. Left: whole picture, right: no black areas.",
+    perfect_fit: "Perfect fit",
+    keep_shape: "Keep proportions",
+    perfect_hint: "Whole picture on all chosen screens, stretched to fit.",
+    zoom_hint: "Left: whole picture, right: no black areas, edges cut off.",
+    span_hint: "Fullscreen only, S switches.",
 
     arrange_title: "Arrange monitors",
     arrange_help: "Drag the screens with the mouse to where they really stand. \
@@ -172,7 +180,11 @@ const GERMAN: Texts = Texts {
     show_film_on: "Film zeigen auf",
     monitor: "Monitor",
     zoom: "Bildschirme füllen",
-    span_hint: "Nur im Vollbild, S schaltet um. Links: ganzes Bild, rechts: keine schwarzen Flächen.",
+    perfect_fit: "Perfect Fit",
+    keep_shape: "Seitenverhältnis behalten",
+    perfect_hint: "Ganzes Bild auf allen gewählten Bildschirmen, passend gestreckt.",
+    zoom_hint: "Links: ganzes Bild, rechts: keine schwarzen Flächen, Ränder fehlen.",
+    span_hint: "Nur im Vollbild, S schaltet um.",
 
     arrange_title: "Monitore anordnen",
     arrange_help: "Ziehe die Bildschirme mit der Maus so hin, wie sie wirklich stehen. \

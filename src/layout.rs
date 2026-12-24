@@ -76,6 +76,8 @@ pub struct Settings {
     pub span_on: bool,
     /// Kennungen der Bildschirme, die neben dem Videobildschirm das Bild zeigen.
     pub span: BTreeSet<String>,
+    /// Das ganze Bild genau auf die Bildschirme strecken. Sonst bleibt es unverzerrt (`zoom`).
+    pub perfect: bool,
     /// 0 = ganzes Bild sichtbar, 1 = alle Bildschirme gefüllt.
     pub zoom: f32,
     /// Gespeicherte Positionen je Hardware-Kennung.
@@ -91,6 +93,7 @@ impl Default for Settings {
             others: Others::default(),
             span_on: false,
             span: BTreeSet::new(),
+            perfect: false,
             zoom: 1.0,
             positions: BTreeMap::new(),
         }
@@ -141,6 +144,7 @@ impl Settings {
                 // Earlier versions only knew on and off.
                 "ambilight" if value.trim() == "0" => s.others = Others::Off,
                 "span_on" => s.span_on = value.trim() == "1",
+                "perfect" => s.perfect = value.trim() == "1",
                 "zoom" => s.zoom = number.unwrap_or(s.zoom).clamp(0.0, 1.0),
                 "span" => {
                     s.span.insert(value.to_owned());
@@ -167,7 +171,10 @@ impl Settings {
             self.reach,
             self.others.code()
         );
-        out += &format!("span_on={}\nzoom={}\n", self.span_on as u8, self.zoom);
+        out += &format!(
+            "span_on={}\nperfect={}\nzoom={}\n",
+            self.span_on as u8, self.perfect as u8, self.zoom
+        );
         for id in &self.span {
             out += &format!("span={id}\n");
         }
@@ -316,6 +323,7 @@ mod tests {
             brightness: 1.25,
             others: Others::Black,
             span_on: true,
+            perfect: true,
             zoom: 0.5,
             ..Settings::default()
         };
@@ -325,6 +333,7 @@ mod tests {
         assert_eq!((back.brightness, back.others), (1.25, Others::Black));
         assert_eq!(back.positions, s.positions);
         assert_eq!((back.span_on, back.zoom, back.span), (true, 0.5, s.span));
+        assert!(back.perfect);
         assert_eq!(back.language, Language::German);
     }
 

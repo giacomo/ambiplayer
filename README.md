@@ -86,9 +86,14 @@ Open **Screens** in the control bar and tick the monitors that should show the p
 <kbd>S</kbd> to use all monitors standing next to the video screen. This takes effect in
 fullscreen. The screens you did not tick keep following the ambilight / black / off setting.
 
-The **Fill the screens** slider decides between showing the whole picture (left) and using every
-selected screen completely (right). A wide row of monitors is much wider than a film, so filling
-it cuts off a good part of the top and bottom, including subtitles.
+Two ways to map the picture, chosen in the same menu:
+
+- **Keep proportions** (default) never distorts. The **Fill the screens** slider decides between showing
+  the whole picture (left) and using every selected screen completely (right). A wide row of
+  monitors is much wider than a film, so filling it cuts off a good part of the top and bottom,
+  including subtitles.
+- **Perfect fit** shows the whole picture across the chosen screens and fills each of
+  them. Nothing is cut off; the picture is stretched to the shape of the screen arrangement.
 
 Monitors differ in pixel density, so the picture is mapped using the physical size each monitor
 reports. A monitor that reports none is assumed to have the density of the main screen.

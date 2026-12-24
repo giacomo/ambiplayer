@@ -90,6 +90,22 @@ pub fn span_picture(area: Rect, video: Rect, aspect: f32, zoom: f32) -> Rect {
     Rect { x: area.x + (area.w - w) * 0.5, y, w, h }
 }
 
+/// „Perfekt einpassen“: das ganze Bild genau auf die Bildschirme, notfalls verzerrt.
+/// Liefert die Lage des Bilds aus Sicht von `screen`: waagrecht teilen sich alle Bildschirme
+/// das Bild, senkrecht nur die übereinander stehenden. So fehlt nichts, auch wenn sie
+/// verschieden hoch sind.
+pub fn perfect_picture(screens: &[Rect], screen: Rect) -> Rect {
+    let area = screens.iter().fold(screen, |a, &r| a.union(r));
+    let column = screens
+        .iter()
+        .filter(|r| {
+            let shared = (r.x + r.w).min(screen.x + screen.w) - r.x.max(screen.x);
+            shared > r.w.min(screen.w) * 0.25
+        })
+        .fold(screen, |a, &r| a.union(r));
+    Rect { x: area.x, w: area.w, y: column.y, h: column.h }
+}
+
 /// Ausschnitt ohne schwarze Balken, als Anteile 0..1.
 #[derive(Clone, Copy)]
 pub struct Crop {
@@ -330,6 +346,22 @@ mod tests {
         assert!((full.y + full.h / 2.0 - 450.0).abs() < 0.01);
         let whole = span_picture(area, video, 16.0 / 9.0, 0.0);
         assert_eq!((whole.x, whole.w, whole.h), (0.0, 1600.0, 900.0));
+    }
+
+    #[test]
+    fn perfect_fit_shows_the_whole_picture() {
+        let main = Rect { x: 0.0, y: 0.0, w: 1600.0, h: 900.0 };
+        let side = Rect { x: 1600.0, y: 200.0, w: 800.0, h: 500.0 };
+        let below = Rect { x: 200.0, y: 900.0, w: 1200.0, h: 300.0 };
+        let screens = [main, side, below];
+        // Der niedrige Bildschirm daneben bekommt trotzdem die volle Bildhöhe.
+        let p = perfect_picture(&screens, side);
+        assert_eq!((p.x, p.w, p.y, p.h), (0.0, 2400.0, 200.0, 500.0));
+        // Übereinander stehende teilen sich die Höhe.
+        for screen in [main, below] {
+            let p = perfect_picture(&screens, screen);
+            assert_eq!((p.y, p.h), (0.0, 1200.0));
+        }
     }
 
     #[test]
