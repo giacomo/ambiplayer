@@ -10,13 +10,13 @@ use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::monitor::MonitorHandle;
-use winit::platform::windows::WindowAttributesExtWindows;
+use winit::platform::windows::{MonitorHandleExtWindows, WindowAttributesExtWindows};
 use winit::window::{Fullscreen, Theme, Window, WindowId, WindowLevel};
 
-use crate::ambient::{LightMap, Rect};
+use crate::ambient::{LightMap, Rect, span_picture};
 use crate::gpu::{AmbientSlot, AmbientUniform, Gpu, Surface, begin_black_pass};
 use crate::i18n::Texts;
-use crate::layout::{self, Monitor, Settings};
+use crate::layout::{self, Found, Monitor, Others, Settings};
 use crate::settings_ui::{self, Canvas, SettingsView};
 use crate::ui::{self, Action};
 use crate::vlc::{Player, State};
@@ -46,11 +46,31 @@ struct Main {
     renderer: egui_wgpu::Renderer,
 }
 
+/// Verteilter Film.
+struct Span {
+    /// Ganzes Bild in echter Größe; reicht beim Füllen über die Bildschirme hinaus.
+    picture: Rect,
+    /// Umriss der beteiligten Bildschirme in echter Größe.
+    area: Rect,
+    /// Umriss derselben Bildschirme in der Anordnung.
+    screens: Rect,
+}
+
+/// Was ein Nebenbildschirm zeigt.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Light,
+    Black,
+    /// Einen Teil des Films.
+    Film,
+}
+
 struct Overlay {
     surface: Surface,
     slot: AmbientSlot,
     id: String,
     real: Rect,
+    kind: Kind,
 }
 
 pub struct App {
@@ -71,7 +91,11 @@ pub struct App {
     preview: bool,
     test_light: LightMap,
     canvas: Option<Canvas>,
+    /// Ausschnitt des verteilten Bilds im Hauptfenster.
+    main_slot: Option<AmbientSlot>,
     volume: i32,
+    /// Bis dahin wird die Lautstärke nachgesetzt, falls die Tonausgabe eine eigene mitbringt.
+    enforce_volume_until: Instant,
     muted: bool,
     error: Option<String>,
 
@@ -129,7 +153,9 @@ impl App {
             preview: true,
             test_light: LightMap::test_pattern(),
             canvas: None,
-            volume: 80,
+            main_slot: None,
+            volume: 100,
+            enforce_volume_until: now,
             muted,
             error: None,
             fullscreen: false,
@@ -232,7 +258,9 @@ impl App {
             .map(|m| {
                 let name = m.name().unwrap_or_default();
                 let id = crate::platform::monitor_id(&name).unwrap_or_else(|| name.clone());
-                (name, id, monitor_rect(m))
+                let real = monitor_rect(m);
+                let size_mm = crate::platform::monitor_size_mm(m.hmonitor(), real.w, real.h);
+                Found { name, id, real, size_mm }
             })
             .collect();
         let count = self.monitors.len();
@@ -255,28 +283,51 @@ impl App {
         let Some(window) = self.window().cloned() else { return };
         let handles = self.refresh_monitors(event_loop);
 
-        let lit = if self.settings_open {
-            self.preview
-        } else {
-            self.fullscreen && self.settings.ambilight
-        };
-        let wanted: Vec<&MonitorHandle> = match window.current_monitor() {
-            Some(video) if lit && !self.suspended => handles
+        let wanted: Vec<(&MonitorHandle, Kind)> = match window.current_monitor() {
+            Some(video) if !self.suspended => handles
                 .iter()
                 // Gespiegelte Bildschirme liegen an derselben Position.
-                .filter(|m| m.position() != video.position())
+                .filter(|h| h.position() != video.position())
+                .filter_map(|h| {
+                    let real = monitor_rect(h);
+                    let monitor = self.monitors.iter().find(|m| m.real == real)?;
+                    let kind = if self.settings_open {
+                        self.preview.then_some(Kind::Light)
+                    } else if !self.fullscreen {
+                        None
+                    } else if self.spanned(&monitor.id) {
+                        Some(Kind::Film)
+                    } else {
+                        match self.settings.others {
+                            Others::Ambilight => Some(Kind::Light),
+                            Others::Black => Some(Kind::Black),
+                            Others::Off => None,
+                        }
+                    };
+                    kind.map(|kind| (h, kind))
+                })
                 .collect(),
             _ => Vec::new(),
         };
-        let unchanged = wanted.len() == self.overlays.len()
-            && wanted.iter().zip(&self.overlays).all(|(m, o)| monitor_rect(m) == o.real);
-        if unchanged {
+        let same_screens = wanted.len() == self.overlays.len()
+            && wanted.iter().zip(&self.overlays).all(|((h, _), o)| monitor_rect(h) == o.real);
+        if same_screens {
+            // Nur die Art wechselt: Fenster behalten, neu zeichnen.
+            let mut changed = false;
+            for ((_, kind), o) in wanted.iter().zip(&mut self.overlays) {
+                changed |= o.kind != *kind;
+                o.kind = *kind;
+            }
+            if changed {
+                self.redraw_overlays();
+                self.redraw_main();
+            }
             return;
         }
 
         self.overlays.clear();
         let Some(gpu) = &self.gpu else { return };
-        for handle in wanted {
+        for (handle, kind) in wanted {
             let real = monitor_rect(handle);
             let Some(monitor) = self.monitors.iter().find(|m| m.real == real) else { continue };
             let attributes = Window::default_attributes()
@@ -296,12 +347,13 @@ impl App {
                     // Erst jetzt nach vorne holen: Vollbild + „immer oben“ schon beim
                     // Erzeugen lässt DirectX die Swapchain ablehnen.
                     surface.window.set_window_level(WindowLevel::AlwaysOnTop);
-                    eprintln!("ambilight on monitor {}: {real:?}", monitor.number);
+                    eprintln!("window on monitor {}: {real:?}", monitor.number);
                     self.overlays.push(Overlay {
                         surface,
                         slot: gpu.create_ambient_slot(),
                         id: monitor.id.clone(),
                         real,
+                        kind,
                     });
                 }
                 Err(e) => eprintln!("ambilight window failed: {e}"),
@@ -374,22 +426,81 @@ impl App {
         t * t * (3.0 - 2.0 * t)
     }
 
-    /// Lage des leuchtenden Bilds (ohne schwarze Balken) in der eigenen Anordnung.
-    fn light_source(&self, light: &LightMap) -> Option<Rect> {
+    /// Gehört der Bildschirm zu denen, über die der Film verteilt wird?
+    fn spanned(&self, id: &str) -> bool {
+        self.settings.span_on && self.settings.span.contains(id)
+    }
+
+    /// Lage des verteilten Films, falls er gerade über mehrere Bildschirme läuft.
+    fn span(&self) -> Option<Span> {
+        if !self.fullscreen || self.settings_open || !self.settings.span_on {
+            return None;
+        }
+        let video = self.monitors.get(self.video_monitor()?)?;
+        let mut area = video.physical;
+        let mut screens = video.placed;
+        let mut any = false;
+        for m in &self.monitors {
+            if m.real != video.real && self.spanned(&m.id) {
+                area = area.union(m.physical);
+                screens = screens.union(m.placed);
+                any = true;
+            }
+        }
+        let aspect = self.gpu.as_ref()?.video_aspect()?;
+        any.then(|| Span {
+            picture: span_picture(area, video.physical, aspect, self.settings.zoom),
+            area,
+            screens,
+        })
+    }
+
+    fn wall_uniform(&self, monitor: &Monitor, span: &Span) -> AmbientUniform {
+        let (m, p) = (monitor.physical, span.picture);
+        AmbientUniform {
+            origin: [m.x, m.y],
+            size: [m.w, m.h],
+            src_min: [p.x, p.y],
+            src_max: [p.x + p.w, p.y + p.h],
+            fade: if self.overlays.is_empty() { 1.0 } else { self.fade() },
+            scale: [m.w / monitor.real.w, m.h / monitor.real.h],
+            ..bytemuck::Zeroable::zeroed()
+        }
+    }
+
+    /// Leuchtendes Bild (ohne schwarze Balken) in der Anordnung und der Teil der Farbkarte,
+    /// der darin zu sehen ist.
+    fn light_source(&self, light: &LightMap) -> Option<(Rect, Rect)> {
+        let unit = Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
+        let map = light.crop.apply(unit);
+        if let Some(span) = self.span() {
+            // Es leuchten die Bildschirme mit dem Film, mit dem darauf sichtbaren Ausschnitt.
+            let visible = span.area.intersect(span.picture).relative_to(span.picture);
+            return Some((span.screens, visible.intersect(map).relative_to(map)));
+        }
         let screen = self.monitors.get(self.video_monitor()?)?.placed;
         // Das Testlicht füllt immer den ganzen Bildschirm.
         let aspect = match self.gpu.as_ref()?.video_aspect() {
             Some(aspect) if !self.settings_open => aspect,
             _ => screen.w / screen.h,
         };
-        Some(light.crop.apply(screen.fit(aspect)))
+        Some((light.crop.apply(screen.fit(aspect)), unit))
     }
 
     fn render_overlay(&self, index: usize) {
-        let light = if self.settings_open { &self.test_light } else { &self.light };
-        let (Some(gpu), Some(src)) = (&self.gpu, self.light_source(light)) else { return };
+        let Some(gpu) = &self.gpu else { return };
         let o = &self.overlays[index];
         let Some(monitor) = self.monitors.iter().find(|m| m.id == o.id) else { return };
+        if !self.settings_open && o.kind != Kind::Light {
+            let film = (o.kind == Kind::Film).then(|| self.span()).flatten();
+            let uniform = film.map(|span| self.wall_uniform(monitor, &span));
+            // Ohne Film bleibt der Bildschirm einfach schwarz.
+            gpu.render_wall(&o.surface, &o.slot, uniform.as_ref());
+            return;
+        }
+
+        let light = if self.settings_open { &self.test_light } else { &self.light };
+        let Some((src, window)) = self.light_source(light) else { return };
         let m = monitor.placed;
         let gap = m.distance(src);
         let uniform = AmbientUniform {
@@ -403,9 +514,45 @@ impl App {
             strength: self.settings.brightness / (1.0 + gap / 3000.0),
             fade: self.fade(),
             digit: if self.settings_open { monitor.number } else { 0 },
-            padding: [0; 3],
+            padding: 0,
+            scale: [1.0, 1.0],
         };
-        gpu.render_ambient(&o.surface, &o.slot, &uniform, &light.field(src, m));
+        gpu.render_ambient(&o.surface, &o.slot, &uniform, &light.field(src, window, m));
+    }
+
+    fn toggle_screen(&mut self, id: String) {
+        let settings = &mut self.settings;
+        // Ist die Verteilung aus, beginnt die Auswahl neu.
+        if !settings.span_on {
+            settings.span.clear();
+        }
+        if !settings.span.remove(&id) {
+            settings.span.insert(id);
+        }
+        settings.span_on = !settings.span.is_empty();
+    }
+
+    /// Schaltet die Verteilung um; ohne frühere Auswahl auf alle Bildschirme daneben.
+    fn toggle_span(&mut self) {
+        let Some(video) = self.video_monitor().and_then(|i| self.monitors.get(i)) else { return };
+        let others: Vec<&Monitor> =
+            self.monitors.iter().filter(|m| m.real != video.real).collect();
+        let chosen = others.iter().any(|m| self.settings.span.contains(&m.id));
+        let fallback: Vec<String> = others
+            .iter()
+            .filter(|m| {
+                let (a, b) = (m.placed, video.placed);
+                let shared = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+                shared > a.h * 0.5
+            })
+            .map(|m| m.id.clone())
+            .collect();
+        let all: Vec<String> = others.iter().map(|m| m.id.clone()).collect();
+        if !self.settings.span_on && !chosen {
+            let ids = if fallback.is_empty() { all } else { fallback };
+            self.settings.span = ids.into_iter().collect();
+        }
+        self.settings.span_on = !self.settings.span_on && !self.settings.span.is_empty();
     }
 
     /// Führt die Lichtfarben weiter.
@@ -449,6 +596,10 @@ impl App {
         let show_controls = self.controls_visible();
         let video_monitor = self.video_monitor();
         let texts = self.texts();
+        let wall = self.span().and_then(|span| {
+            let monitor = self.monitors.get(video_monitor?)?;
+            Some(self.wall_uniform(monitor, &span))
+        });
         let (Some(main), Some(gpu)) = (&mut self.main, &self.gpu) else { return };
         let window = main.surface.window.clone();
 
@@ -459,10 +610,14 @@ impl App {
             show_controls,
             has_video: gpu.video_aspect().is_some(),
             fullscreen: self.fullscreen,
-            ambilight: self.settings.ambilight,
+            others: self.settings.others,
             volume: self.volume,
             muted: self.muted,
-            monitors: self.monitors.len(),
+            monitors: &self.monitors,
+            video: video_monitor,
+            span_on: self.settings.span_on,
+            span: &self.settings.span,
+            zoom: self.settings.zoom,
             error: self.error.as_deref(),
         };
         let settings_view = self.settings_open.then(|| SettingsView {
@@ -470,7 +625,7 @@ impl App {
             monitors: &self.monitors,
             video: video_monitor,
             preview: self.preview,
-            ambilight: self.settings.ambilight,
+            others: self.settings.others,
             brightness: self.settings.brightness,
             reach: self.settings.reach,
         });
@@ -521,7 +676,9 @@ impl App {
             );
             {
                 let mut pass = begin_black_pass(&mut encoder, &target).forget_lifetime();
-                if let Some(aspect) = gpu.video_aspect().filter(|_| !self.settings_open) {
+                if let (Some(wall), Some(slot)) = (&wall, &self.main_slot) {
+                    gpu.draw_wall(&mut pass, slot, wall);
+                } else if let Some(aspect) = gpu.video_aspect().filter(|_| !self.settings_open) {
                     // Im Fenster liegt die Leiste unter dem Bild, im Vollbild darüber.
                     let reserved = if self.fullscreen { 0.0 } else { self.bar_height };
                     let area = Rect {
@@ -548,6 +705,19 @@ impl App {
         }
     }
 
+    fn set_others(&mut self, mode: Others) {
+        self.settings.others = mode;
+        self.settings.save();
+        self.monitor_check = Instant::now();
+    }
+
+    fn apply_span(&mut self, change: impl FnOnce(&mut Self)) {
+        change(self);
+        self.settings.save();
+        self.monitor_check = Instant::now();
+        self.redraw_overlays();
+    }
+
     fn apply(&mut self, _event_loop: &ActiveEventLoop, action: Action) {
         match action {
             Action::Open => self.pick_file(),
@@ -571,11 +741,8 @@ impl App {
                 self.player.apply_volume(self.volume, self.muted);
             }
             Action::ToggleFullscreen => self.set_fullscreen(!self.fullscreen),
-            Action::ToggleAmbilight => {
-                self.settings.ambilight = !self.settings.ambilight;
-                self.settings.save();
-                self.monitor_check = Instant::now();
-            }
+            Action::Others(mode) => self.set_others(mode),
+            Action::NextOthers => self.set_others(self.settings.others.next()),
             Action::Brightness(v) => {
                 self.settings.brightness = v;
                 self.redraw_overlays();
@@ -595,6 +762,12 @@ impl App {
             Action::Preview(on) => {
                 self.preview = on;
                 self.monitor_check = Instant::now();
+            }
+            Action::ToggleSpan => self.apply_span(Self::toggle_span),
+            Action::ToggleScreen(id) => self.apply_span(|app| app.toggle_screen(id)),
+            Action::Zoom(v) => {
+                self.settings.zoom = v;
+                self.redraw_overlays();
             }
             Action::ResetLayout => self.reset_layout(),
             Action::MoveMonitor(i, x, y) => self.move_monitor(i, x, y),
@@ -619,7 +792,8 @@ impl App {
             Key::Named(NamedKey::ArrowDown) => Action::Volume(self.volume - 5),
             Key::Character(c) if !repeat => match c.to_lowercase().as_str() {
                 "f" => Action::ToggleFullscreen,
-                "a" => Action::ToggleAmbilight,
+                "a" => Action::NextOthers,
+                "s" if !self.settings_open => Action::ToggleSpan,
                 "m" => Action::ToggleMute,
                 "o" => Action::Open,
                 "e" if self.settings_open => Action::CloseSettings,
@@ -654,12 +828,18 @@ impl App {
             // VLC setzt die Lautstärke erst, sobald die Tonausgabe läuft.
             if state == State::Playing {
                 self.player.apply_volume(self.volume, self.muted);
+                self.enforce_volume_until = now + Duration::from_secs(2);
             }
             if state == State::Error {
                 self.error = Some(self.texts().cannot_play.into());
             }
             crate::platform::keep_awake(state == State::Playing);
             self.redraw_main();
+        }
+
+        let level = self.player.volume();
+        if now < self.enforce_volume_until && level >= 0 && level != self.volume {
+            self.player.apply_volume(self.volume, self.muted);
         }
 
         let fading = !self.overlays.is_empty() && self.fade() < 1.0;
@@ -732,6 +912,7 @@ impl ApplicationHandler<UserEvent> for App {
         let max_h = monitors.iter().map(|m| m.size().height).max().unwrap_or(1080);
         self.player.set_max_size(max_w, max_h);
 
+        self.main_slot = Some(gpu.create_ambient_slot());
         self.gpu = Some(gpu);
         self.main = Some(Main { surface, egui: context, state, renderer });
         self.advance_light();

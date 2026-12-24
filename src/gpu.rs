@@ -19,7 +19,8 @@ pub struct AmbientUniform {
     pub strength: f32,
     pub fade: f32,
     pub digit: u32,
-    pub padding: [u32; 3],
+    pub padding: u32,
+    pub scale: [f32; 2],
 }
 
 pub struct Surface {
@@ -44,6 +45,7 @@ pub struct Gpu {
     uniform_layout: wgpu::BindGroupLayout,
     video_pipeline: wgpu::RenderPipeline,
     ambient_pipeline: wgpu::RenderPipeline,
+    wall_pipeline: wgpu::RenderPipeline,
     video: Option<Texture>,
 }
 
@@ -189,6 +191,13 @@ impl Gpu {
             wgpu::PrimitiveTopology::TriangleList,
         );
 
+        let wall_pipeline = pipeline(
+            "vs_full",
+            "fs_wall",
+            &[Some(&texture_layout), Some(&uniform_layout)],
+            wgpu::PrimitiveTopology::TriangleList,
+        );
+
         let gpu = Gpu {
             instance,
             adapter,
@@ -200,6 +209,7 @@ impl Gpu {
             uniform_layout,
             video_pipeline,
             ambient_pipeline,
+            wall_pipeline,
             video: None,
         };
         let surface = gpu.configure_new(window, surface);
@@ -299,6 +309,37 @@ impl Gpu {
         pass.set_pipeline(&self.video_pipeline);
         pass.set_bind_group(0, &video.bind, &[]);
         pass.draw(0..4, 0..1);
+    }
+
+    /// Zeichnet den zu diesem Bildschirm gehörenden Teil eines verteilten Bilds.
+    pub fn draw_wall(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        slot: &AmbientSlot,
+        uniform: &AmbientUniform,
+    ) {
+        let Some(video) = &self.video else { return };
+        self.queue.write_buffer(&slot.buffer, 0, bytemuck::bytes_of(uniform));
+        pass.set_pipeline(&self.wall_pipeline);
+        pass.set_bind_group(0, &video.bind, &[]);
+        pass.set_bind_group(1, &slot.bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// Nebenbildschirm mit einem Teil des Bilds; ohne `uniform` bleibt er schwarz.
+    pub fn render_wall(&self, s: &Surface, slot: &AmbientSlot, uniform: Option<&AmbientUniform>) {
+        let Some(frame) = self.acquire(s) else { return };
+        let view = frame.texture.create_view(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = begin_black_pass(&mut encoder, &view);
+            if let Some(uniform) = uniform {
+                self.draw_wall(&mut pass, slot, uniform);
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+        s.window.pre_present_notify();
+        self.queue.present(frame);
     }
 
     pub fn create_ambient_slot(&self) -> AmbientSlot {

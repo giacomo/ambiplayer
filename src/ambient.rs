@@ -33,12 +33,61 @@ impl Rect {
         Rect { x: self.x + (self.w - w) * 0.5, y: self.y + (self.h - h) * 0.5, w, h }
     }
 
+    /// Kleinstes Rechteck mit dem Seitenverhältnis `aspect`, das `self` ganz bedeckt.
+    pub fn cover(self, aspect: f32) -> Rect {
+        let (w, h) = if self.w / self.h > aspect {
+            (self.w, self.w / aspect)
+        } else {
+            (self.h * aspect, self.h)
+        };
+        Rect { x: self.x + (self.w - w) * 0.5, y: self.y + (self.h - h) * 0.5, w, h }
+    }
+
+    pub fn union(self, o: Rect) -> Rect {
+        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
+        let right = (self.x + self.w).max(o.x + o.w);
+        let bottom = (self.y + self.h).max(o.y + o.h);
+        Rect { x, y, w: right - x, h: bottom - y }
+    }
+
+    pub fn intersect(self, o: Rect) -> Rect {
+        let (x, y) = (self.x.max(o.x), self.y.max(o.y));
+        let right = (self.x + self.w).min(o.x + o.w);
+        let bottom = (self.y + self.h).min(o.y + o.h);
+        Rect { x, y, w: (right - x).max(1.0), h: (bottom - y).max(1.0) }
+    }
+
+    /// Lage von `self` innerhalb von `outer`, als Anteile 0..1.
+    pub fn relative_to(self, outer: Rect) -> Rect {
+        Rect {
+            x: (self.x - outer.x) / outer.w,
+            y: (self.y - outer.y) / outer.h,
+            w: self.w / outer.w,
+            h: self.h / outer.h,
+        }
+    }
+
     /// Kleinster Abstand zweier Rechtecke (0, wenn sie sich berühren).
     pub fn distance(self, other: Rect) -> f32 {
         let dx = (other.x - (self.x + self.w)).max(self.x - (other.x + other.w)).max(0.0);
         let dy = (other.y - (self.y + self.h)).max(self.y - (other.y + other.h)).max(0.0);
         dx.hypot(dy)
     }
+}
+
+/// Lage eines Bilds, das über mehrere Bildschirme verteilt wird; `area` umschließt diese.
+/// `zoom` 0 zeigt das ganze Bild, 1 füllt die Fläche. Senkrecht richtet sich die Mitte
+/// möglichst nach dem Videobildschirm, damit dort die Bildmitte liegt.
+pub fn span_picture(area: Rect, video: Rect, aspect: f32, zoom: f32) -> Rect {
+    let (fit, cover) = (area.fit(aspect), area.cover(aspect));
+    let w = fit.w + (cover.w - fit.w) * zoom.clamp(0.0, 1.0);
+    let h = w / aspect;
+    let y = if h >= area.h {
+        (video.y + video.h * 0.5 - h * 0.5).clamp(area.y + area.h - h, area.y)
+    } else {
+        area.y + (area.h - h) * 0.5
+    };
+    Rect { x: area.x + (area.w - w) * 0.5, y, w, h }
 }
 
 /// Ausschnitt ohne schwarze Balken, als Anteile 0..1.
@@ -169,9 +218,16 @@ impl LightMap {
         moving
     }
 
+    fn color_at(&self, u: f32, v: f32) -> [f32; 3] {
+        let x = ((u * LIGHT_W as f32) as usize).min(LIGHT_W - 1);
+        let y = ((v * LIGHT_H as f32) as usize).min(LIGHT_H - 1);
+        self.colors[y * LIGHT_W + x]
+    }
+
     /// Licht, das von den Bildrändern auf den Bildschirm `monitor` fällt (RGBA, FIELD_W x FIELD_H).
-    /// `source` ist das leuchtende Bild; beide in Desktop-Pixeln.
-    pub fn field(&self, source: Rect, monitor: Rect) -> Vec<u8> {
+    /// `source` ist das leuchtende Bild; beide in Einheiten der Anordnung. `window` ist der
+    /// Teil der Farbkarte (Anteile 0..1), der in `source` zu sehen ist.
+    pub fn field(&self, source: Rect, window: Rect, monitor: Rect) -> Vec<u8> {
         // Position, Gewicht und Farbe jeder leuchtenden Randzelle.
         let lamps: Vec<(f32, f32, f32, [f32; 3])> = (0..LIGHT_W * LIGHT_H)
             .filter_map(|i| {
@@ -182,7 +238,10 @@ impl LightMap {
                         source.x + (x as f32 + 0.5) / LIGHT_W as f32 * source.w,
                         source.y + (y as f32 + 0.5) / LIGHT_H as f32 * source.h,
                         (-(depth as f32) / 1.5).exp(),
-                        self.colors[i],
+                        self.color_at(
+                            window.x + (x as f32 + 0.5) / LIGHT_W as f32 * window.w,
+                            window.y + (y as f32 + 0.5) / LIGHT_H as f32 * window.h,
+                        ),
                     )
                 })
             })
@@ -259,6 +318,18 @@ mod tests {
         assert!((crop.top - 40.0 / 216.0).abs() < 0.001);
         assert!((crop.bottom - 176.0 / 216.0).abs() < 0.001);
         assert_eq!((crop.left, crop.right), (0.0, 1.0));
+    }
+
+    #[test]
+    fn spread_picture_covers_three_screens() {
+        let video = Rect { x: 0.0, y: 0.0, w: 1600.0, h: 900.0 };
+        let area = Rect { x: -1600.0, y: 0.0, w: 4800.0, h: 900.0 };
+        let full = span_picture(area, video, 16.0 / 9.0, 1.0);
+        assert_eq!((full.x, full.w), (-1600.0, 4800.0));
+        // Oben und unten wird gleich viel abgeschnitten.
+        assert!((full.y + full.h / 2.0 - 450.0).abs() < 0.01);
+        let whole = span_picture(area, video, 16.0 / 9.0, 0.0);
+        assert_eq!((whole.x, whole.w, whole.h), (0.0, 1600.0, 900.0));
     }
 
     #[test]

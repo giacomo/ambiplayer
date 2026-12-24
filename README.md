@@ -15,6 +15,9 @@ rendered on the monitors you already own.
 
 - **Multi-monitor ambilight.** Each secondary screen is lit from the side facing the video, with
   a smooth falloff into black. Developed on a four-monitor setup.
+- **Three modes for the other screens.** Ambilight, plain black, or off (left as they are).
+- **One film across several screens.** Alternatively, spread the picture over two or three
+  monitors like a video wall, with ambilight on the remaining ones if you like.
 - **Custom monitor arrangement.** Drag the screens to where they physically stand on your desk,
   independently of the Windows display settings. Each monitor shows its number and a test light
   while you do it.
@@ -70,11 +73,25 @@ ambiplayer.exe [FILE] [--fullscreen] [--mute] [--settings]
 | <kbd>Page Down</kbd> / <kbd>Page Up</kbd> | Seek 1 minute back / forward |
 | <kbd>↑</kbd> <kbd>↓</kbd> | Volume |
 | <kbd>M</kbd> | Mute |
-| <kbd>A</kbd> | Toggle ambilight |
+| <kbd>A</kbd> | Other screens: ambilight → black → off |
+| <kbd>S</kbd> | Spread the film over several screens |
 | <kbd>E</kbd> | Settings |
 | <kbd>Esc</kbd> | Leave settings or fullscreen |
 
 Audio tracks and subtitles are selected in the control bar.
+
+## One film across several screens
+
+Open **Screens** in the control bar and tick the monitors that should show the picture, or press
+<kbd>S</kbd> to use all monitors standing next to the video screen. This takes effect in
+fullscreen. The screens you did not tick keep following the ambilight / black / off setting.
+
+The **Fill the screens** slider decides between showing the whole picture (left) and using every
+selected screen completely (right). A wide row of monitors is much wider than a film, so filling
+it cuts off a good part of the top and bottom, including subtitles.
+
+Monitors differ in pixel density, so the picture is mapped using the physical size each monitor
+reports. A monitor that reports none is assumed to have the density of the main screen.
 
 ## Setting up your monitors
 

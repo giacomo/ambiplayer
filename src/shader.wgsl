@@ -43,6 +43,7 @@ struct Ambient {
     strength: f32,
     fade: f32,
     digit: u32,      // Nummer in der Bildschirmmitte, 0 = keine
+    scale: vec2f,    // nur für das verteilte Bild: Einheiten je Pixel
 }
 
 @group(1) @binding(0) var<uniform> amb: Ambient;
@@ -102,4 +103,15 @@ fn fs_ambient(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let lit = color * falloff * amb.strength * amb.fade;
     let noise = (hash(pos.xy) - 0.5) / 255.0;  // gegen Farbstufen im Verlauf
     return vec4f(lit + noise, 1.0);
+}
+
+// ---------------------------------------------------------------- Verteiltes Bild
+
+// Jeder Bildschirm zeigt den Teil des Bilds (src_min..src_max), vor dem er steht.
+@fragment
+fn fs_wall(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    let uv = (amb.origin + pos.xy * amb.scale - amb.src_min) / (amb.src_max - amb.src_min);
+    let color = textureSampleLevel(tex, samp, uv, 0.0).rgb;
+    let inside = all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0));
+    return vec4f(select(vec3f(0.0), color * amb.fade, inside), 1.0);
 }

@@ -89,6 +89,7 @@ api! {
     libvlc_media_player_get_length: fn(Handle) -> i64;
     libvlc_media_player_get_state: fn(Handle) -> c_int;
     libvlc_audio_set_volume: fn(Handle, c_int) -> c_int;
+    libvlc_audio_get_volume: fn(Handle) -> c_int;
     libvlc_audio_set_mute: fn(Handle, c_int);
     libvlc_audio_get_track: fn(Handle) -> c_int;
     libvlc_audio_set_track: fn(Handle, c_int) -> c_int;
@@ -430,6 +431,11 @@ impl Player {
             let target = ms.clamp(0, (length - 500).max(0));
             unsafe { (self.api.libvlc_media_player_set_time)(self.player, target) };
         }
+    }
+
+    /// Lautstärke der Tonausgabe, -1 solange es noch keine gibt.
+    pub fn volume(&self) -> i32 {
+        unsafe { (self.api.libvlc_audio_get_volume)(self.player) }
     }
 
     pub fn apply_volume(&self, volume: i32, muted: bool) {

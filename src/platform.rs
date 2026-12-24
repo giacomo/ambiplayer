@@ -7,6 +7,7 @@ use windows_sys::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
 };
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_RAW_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 
 fn wide(text: &str) -> Vec<u16> {
@@ -47,6 +48,16 @@ pub fn monitor_id(device_name: &str) -> Option<String> {
     };
     let len = device.DeviceID.iter().position(|&c| c == 0).unwrap_or(0);
     (ok != 0 && len > 0).then(|| String::from_utf16_lossy(&device.DeviceID[..len]))
+}
+
+/// Sichtbare Fläche in Millimetern, wie der Bildschirm sie selbst angibt.
+pub fn monitor_size_mm(hmonitor: isize, width_px: f32, height_px: f32) -> Option<(f32, f32)> {
+    let (mut x, mut y) = (0u32, 0u32);
+    let status = unsafe {
+        GetDpiForMonitor(hmonitor as *mut std::ffi::c_void, MDT_RAW_DPI, &mut x, &mut y)
+    };
+    (status == 0 && x > 0 && y > 0)
+        .then(|| (width_px / x as f32 * 25.4, height_px / y as f32 * 25.4))
 }
 
 /// Verhindert während der Wiedergabe Bildschirmschoner und Standby.

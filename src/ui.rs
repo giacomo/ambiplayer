@@ -1,11 +1,15 @@
 //! Bedienleiste (egui).
 
+use std::collections::BTreeSet;
+
+use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{
-    Align, Color32, Frame, Layout, Margin, Panel, Rect, Response, RichText, Sense, Shape, Slider,
-    Stroke, Ui, pos2, vec2,
+    Align, Color32, Frame, Layout, Margin, Panel, PopupCloseBehavior, Rect, Response, RichText,
+    Sense, Shape, Slider, Stroke, Ui, pos2, vec2,
 };
 
 use crate::i18n::{Language, Texts};
+use crate::layout::{Monitor, Others};
 use crate::vlc::{Player, State};
 
 pub enum Action {
@@ -16,7 +20,8 @@ pub enum Action {
     Volume(i32),
     ToggleMute,
     ToggleFullscreen,
-    ToggleAmbilight,
+    Others(Others),
+    NextOthers,
     OpenSettings,
     Language(Language),
     CloseSettings,
@@ -27,6 +32,9 @@ pub enum Action {
     /// Index und Einrast-Abstand.
     DropMonitor(usize, f32),
     Brightness(f32),
+    ToggleSpan,
+    ToggleScreen(String),
+    Zoom(f32),
     Reach(f32),
     AudioTrack(i32),
     SubtitleTrack(i32),
@@ -38,10 +46,15 @@ pub struct View<'a> {
     pub show_controls: bool,
     pub has_video: bool,
     pub fullscreen: bool,
-    pub ambilight: bool,
+    pub others: Others,
     pub volume: i32,
     pub muted: bool,
-    pub monitors: usize,
+    pub monitors: &'a [Monitor],
+    /// Index des Bildschirms mit dem Video.
+    pub video: Option<usize>,
+    pub span_on: bool,
+    pub span: &'a BTreeSet<String>,
+    pub zoom: f32,
     pub error: Option<&'a str>,
 }
 
@@ -185,6 +198,9 @@ fn button_row(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
         track_list(ui, t, current, tracks, actions, Action::SubtitleTrack);
     });
 
+    ui.separator();
+    screens_menu(ui, view, actions);
+
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         let label = if view.fullscreen { t.window } else { t.fullscreen };
         if ui.button(label).on_hover_text(t.fullscreen_hint).clicked() {
@@ -193,11 +209,60 @@ fn button_row(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
         if ui.button(t.settings).on_hover_text(t.settings_hint).clicked() {
             actions.push(Action::OpenSettings);
         }
-        let mut on = view.ambilight;
-        let text = format!("Ambilight ({} {})", view.monitors, t.monitors);
-        if ui.checkbox(&mut on, text).on_hover_text(t.ambilight_hint).changed() {
-            actions.push(Action::ToggleAmbilight);
+        // Von rechts nach links eingefügt, deshalb in umgekehrter Reihenfolge.
+        for mode in Others::ALL.into_iter().rev() {
+            let text = others_name(t, mode);
+            let hint = format!("{}: {} {}\n{}", t.other_screens, view.monitors.len(), t.monitors, t.others_hint);
+            if ui.selectable_label(view.others == mode, text).on_hover_text(hint).clicked() {
+                actions.push(Action::Others(mode));
+            }
         }
+    });
+}
+
+pub fn others_name(t: &Texts, mode: Others) -> &'static str {
+    match mode {
+        Others::Ambilight => t.mode_ambilight,
+        Others::Black => t.mode_black,
+        Others::Off => t.mode_off,
+    }
+}
+
+/// Auswahl, über welche Bildschirme der Film läuft.
+fn screens_menu(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
+    let t = view.texts;
+    let spread = view
+        .monitors
+        .iter()
+        .enumerate()
+        .filter(|(i, m)| view.video != Some(*i) && view.span_on && view.span.contains(&m.id))
+        .count();
+    let label = if spread > 0 {
+        format!("{} ({})", t.screens, spread + 1)
+    } else {
+        t.screens.to_owned()
+    };
+    // Bleibt offen, damit man mehrere ankreuzen kann.
+    let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+    MenuButton::new(label).config(config).ui(ui, |ui| {
+        ui.label(t.show_film_on);
+        for (i, m) in view.monitors.iter().enumerate() {
+            let is_video = view.video == Some(i);
+            let mut on = is_video || (view.span_on && view.span.contains(&m.id));
+            let text = format!("{} {} · {}×{}", t.monitor, m.number, m.real.w, m.real.h);
+            let checkbox = egui::Checkbox::new(&mut on, text);
+            if ui.add_enabled(!is_video, checkbox).changed() {
+                actions.push(Action::ToggleScreen(m.id.clone()));
+            }
+        }
+        ui.separator();
+        ui.spacing_mut().slider_width = 160.0;
+        let mut zoom = view.zoom;
+        let slider = Slider::new(&mut zoom, 0.0..=1.0).show_value(false).text(t.zoom);
+        if ui.add(slider).changed() {
+            actions.push(Action::Zoom(zoom));
+        }
+        ui.label(RichText::new(t.span_hint).small().weak());
     });
 }
 

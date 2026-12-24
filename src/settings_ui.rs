@@ -6,8 +6,8 @@ use egui::{
 };
 
 use crate::i18n::Language;
-use crate::layout::Monitor;
-use crate::ui::Action;
+use crate::layout::{Monitor, Others};
+use crate::ui::{Action, others_name};
 
 pub struct SettingsView<'a> {
     pub language: Language,
@@ -15,7 +15,7 @@ pub struct SettingsView<'a> {
     /// Index des Bildschirms, auf dem das Video läuft.
     pub video: Option<usize>,
     pub preview: bool,
-    pub ambilight: bool,
+    pub others: Others,
     pub brightness: f32,
     pub reach: f32,
 }
@@ -72,9 +72,11 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, canvas: &mut Option<Canvas>, actio
             }
         });
         ui.horizontal(|ui| {
-            let mut ambilight = view.ambilight;
-            if ui.checkbox(&mut ambilight, t.ambilight_in_fullscreen).changed() {
-                actions.push(Action::ToggleAmbilight);
+            ui.label(t.other_screens).on_hover_text(t.others_hint);
+            for mode in Others::ALL {
+                if ui.selectable_label(view.others == mode, others_name(t, mode)).clicked() {
+                    actions.push(Action::Others(mode));
+                }
             }
             ui.add_space(12.0);
             let mut preview = view.preview;
@@ -171,7 +173,7 @@ mod tests {
 
     fn monitor(number: u32, x: f32, y: f32, w: f32, h: f32) -> Monitor {
         let r = Screen { x, y, w, h };
-        Monitor { id: number.to_string(), number, real: r, placed: r }
+        Monitor { id: number.to_string(), number, real: r, placed: r, physical: r }
     }
 
     /// Ziehen mit der Maus muss genau den angefassten Bildschirm verschieben.
@@ -184,7 +186,7 @@ mod tests {
             monitors: &monitors,
             video: Some(0),
             preview: false,
-            ambilight: true,
+            others: Others::Ambilight,
             brightness: 1.0,
             reach: 0.6,
         };

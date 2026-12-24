@@ -1,10 +1,22 @@
 //! Eigene Monitor-Anordnung (unabhängig von den Windows-Einstellungen) und gespeicherte Werte.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use crate::ambient::Rect;
 use crate::i18n::Language;
+
+/// Einheiten je Millimeter für die echte Größe (rund 150 je Zoll).
+const UNITS_PER_MM: f32 = 6.0;
+
+/// So meldet Windows einen Bildschirm.
+pub struct Found {
+    pub name: String,
+    pub id: String,
+    pub real: Rect,
+    /// Sichtbare Fläche in Millimetern, falls der Bildschirm sie angibt.
+    pub size_mm: Option<(f32, f32)>,
+}
 
 /// Ein angeschlossener Bildschirm.
 #[derive(Clone, Debug)]
@@ -16,13 +28,56 @@ pub struct Monitor {
     pub real: Rect,
     /// Lage laut eigener Anordnung: danach richtet sich das Licht.
     pub placed: Rect,
+    /// Wie `placed`, aber in echter Größe. Nur für das verteilte Bild, damit es bei
+    /// unterschiedlichen Pixeldichten zusammenpasst.
+    pub physical: Rect,
+}
+
+/// Was die Bildschirme ohne Film im Vollbild zeigen.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Others {
+    #[default]
+    Ambilight,
+    Black,
+    /// Unverändert lassen.
+    Off,
+}
+
+impl Others {
+    pub const ALL: [Others; 3] = [Others::Ambilight, Others::Black, Others::Off];
+
+    fn code(self) -> &'static str {
+        match self {
+            Others::Ambilight => "ambilight",
+            Others::Black => "black",
+            Others::Off => "off",
+        }
+    }
+
+    fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|o| o.code() == code)
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Others::Ambilight => Others::Black,
+            Others::Black => Others::Off,
+            Others::Off => Others::Ambilight,
+        }
+    }
 }
 
 pub struct Settings {
     pub language: Language,
     pub brightness: f32,
     pub reach: f32,
-    pub ambilight: bool,
+    pub others: Others,
+    /// Film über mehrere Bildschirme verteilen.
+    pub span_on: bool,
+    /// Kennungen der Bildschirme, die neben dem Videobildschirm das Bild zeigen.
+    pub span: BTreeSet<String>,
+    /// 0 = ganzes Bild sichtbar, 1 = alle Bildschirme gefüllt.
+    pub zoom: f32,
     /// Gespeicherte Positionen je Hardware-Kennung.
     pub positions: BTreeMap<String, (f32, f32)>,
 }
@@ -33,7 +88,10 @@ impl Default for Settings {
             language: Language::default(),
             brightness: 0.9,
             reach: 0.65,
-            ambilight: true,
+            others: Others::default(),
+            span_on: false,
+            span: BTreeSet::new(),
+            zoom: 1.0,
             positions: BTreeMap::new(),
         }
     }
@@ -79,7 +137,14 @@ impl Settings {
                 // The German keys come from earlier versions.
                 "brightness" | "helligkeit" => s.brightness = number.unwrap_or(s.brightness).clamp(0.0, 2.0),
                 "reach" | "reichweite" => s.reach = number.unwrap_or(s.reach).clamp(0.15, 1.5),
-                "ambilight" => s.ambilight = value.trim() != "0",
+                "others" => s.others = Others::from_code(value.trim()).unwrap_or_default(),
+                // Earlier versions only knew on and off.
+                "ambilight" if value.trim() == "0" => s.others = Others::Off,
+                "span_on" => s.span_on = value.trim() == "1",
+                "zoom" => s.zoom = number.unwrap_or(s.zoom).clamp(0.0, 1.0),
+                "span" => {
+                    s.span.insert(value.to_owned());
+                }
                 "monitor" => {
                     let mut parts = value.split('\t');
                     let id = parts.next().unwrap_or_default();
@@ -96,34 +161,87 @@ impl Settings {
 
     fn serialize(&self) -> String {
         let mut out = format!(
-            "language={}\nbrightness={}\nreach={}\nambilight={}\n",
+            "language={}\nbrightness={}\nreach={}\nothers={}\n",
             self.language.code(),
             self.brightness,
             self.reach,
-            self.ambilight as u8
+            self.others.code()
         );
+        out += &format!("span_on={}\nzoom={}\n", self.span_on as u8, self.zoom);
+        for id in &self.span {
+            out += &format!("span={id}\n");
+        }
         for (id, (x, y)) in &self.positions {
             out += &format!("monitor={id}\t{x}\t{y}\n");
         }
         out
     }
 
-    /// Baut aus den Windows-Angaben (Gerätename, Kennung, Rechteck) die Monitorliste.
-    pub fn arrange(&self, mut found: Vec<(String, String, Rect)>) -> Vec<Monitor> {
+    /// Baut aus den Windows-Angaben die Monitorliste.
+    pub fn arrange(&self, mut found: Vec<Found>) -> Vec<Monitor> {
         // Nummeriert wie die Gerätenamen (\\.\DISPLAY7 nach \\.\DISPLAY6).
-        let order = |name: &str| {
-            let digits: String = name.chars().filter(char::is_ascii_digit).collect();
+        found.sort_by_key(|f| {
+            let digits: String = f.name.chars().filter(char::is_ascii_digit).collect();
             digits.parse::<u32>().unwrap_or(u32::MAX)
-        };
-        found.sort_by_key(|(name, _, _)| order(name));
-        found
-            .into_iter()
+        });
+        let mut monitors: Vec<Monitor> = found
+            .iter()
             .zip(1..)
-            .map(|((_, id, real), number)| {
-                let (x, y) = self.positions.get(&id).copied().unwrap_or((real.x, real.y));
-                Monitor { id, number, real, placed: Rect { x, y, ..real } }
+            .map(|(f, number)| {
+                let (x, y) = self.positions.get(&f.id).copied().unwrap_or((f.real.x, f.real.y));
+                let placed = Rect { x, y, ..f.real };
+                Monitor { id: f.id.clone(), number, real: f.real, placed, physical: placed }
             })
-            .collect()
+            .collect();
+        set_physical(&mut monitors, &found);
+        monitors
+    }
+}
+
+/// Überträgt die Anordnung in echte Größen. Jeder Bildschirm bleibt an derselben Seite des
+/// Hauptbildschirms.
+fn set_physical(monitors: &mut [Monitor], found: &[Found]) {
+    if monitors.is_empty() {
+        return;
+    }
+    // Der Hauptbildschirm (Windows: bei 0,0) ist der Bezugspunkt.
+    let main = found.iter().position(|f| f.real.x == 0.0 && f.real.y == 0.0).unwrap_or(0);
+    let size = |i: usize, per_pixel: f32| match found[i].size_mm {
+        Some((w, h)) => (w * UNITS_PER_MM, h * UNITS_PER_MM),
+        None => (found[i].real.w * per_pixel, found[i].real.h * per_pixel),
+    };
+    let (w, h) = size(main, 1.0);
+    // Ohne Größenangabe wird dieselbe Pixeldichte wie beim Hauptbildschirm angenommen.
+    let per_pixel = w / found[main].real.w;
+    let anchor = monitors[main].placed;
+    monitors[main].physical = Rect { x: 0.0, y: 0.0, w, h };
+
+    let mut done = vec![monitors[main].physical];
+    for i in (0..monitors.len()).filter(|&i| i != main) {
+        let mut r = translate(monitors[i].placed, anchor, done[0], size(i, per_pixel));
+        (r.x, r.y) = snap(r, &done, 0.0);
+        monitors[i].physical = r;
+        done.push(r);
+    }
+}
+
+/// `old` lag relativ zu `old_anchor`; das neue Rechteck der Größe `size` liegt ebenso zu `anchor`.
+fn translate(old: Rect, old_anchor: Rect, anchor: Rect, size: (f32, f32)) -> Rect {
+    let axis = |o: f32, ow: f32, a: f32, aw: f32, n: f32, nw: f32, w: f32| {
+        let k = nw / aw;
+        if o >= a + aw - 1.0 {
+            n + nw + (o - (a + aw)) * k
+        } else if o + ow <= a + 1.0 {
+            n - w - (a - (o + ow)) * k
+        } else {
+            n + nw * 0.5 + (o + ow * 0.5 - (a + aw * 0.5)) * k - w * 0.5
+        }
+    };
+    Rect {
+        x: axis(old.x, old.w, old_anchor.x, old_anchor.w, anchor.x, anchor.w, size.0),
+        y: axis(old.y, old.h, old_anchor.y, old_anchor.h, anchor.y, anchor.h, size.1),
+        w: size.0,
+        h: size.1,
     }
 }
 
@@ -196,13 +314,17 @@ mod tests {
         let mut s = Settings {
             language: Language::German,
             brightness: 1.25,
-            ambilight: false,
+            others: Others::Black,
+            span_on: true,
+            zoom: 0.5,
             ..Settings::default()
         };
+        s.span.insert(r"\\?\DISPLAY#XYZ#2".into());
         s.positions.insert(r"\\?\DISPLAY#ABC#1&2".into(), (-1280.0, 2160.0));
         let back = Settings::parse(&s.serialize());
-        assert_eq!((back.brightness, back.ambilight), (1.25, false));
+        assert_eq!((back.brightness, back.others), (1.25, Others::Black));
         assert_eq!(back.positions, s.positions);
+        assert_eq!((back.span_on, back.zoom, back.span), (true, 0.5, s.span));
         assert_eq!(back.language, Language::German);
     }
 
@@ -214,15 +336,47 @@ mod tests {
     }
 
     #[test]
+    fn ambilight_switched_off_earlier_stays_off() {
+        assert_eq!(Settings::parse("ambilight=0\n").others, Others::Off);
+        assert_eq!(Settings::parse("ambilight=1\n").others, Others::Ambilight);
+    }
+
+    fn found(name: &str, id: &str, real: Rect, size_mm: Option<(f32, f32)>) -> Found {
+        Found { name: format!(r"\\.\{name}"), id: id.into(), real, size_mm }
+    }
+
+    /// 4K-Monitor, Laptop rechts daneben und eine Leiste ohne Größenangabe.
+    fn desk() -> Vec<Found> {
+        let laptop = Rect { x: 3840.0, y: 0.0, w: 3200.0, h: 2000.0 };
+        let strip = Rect { x: -1280.0, y: 1598.0, w: 1280.0, h: 400.0 };
+        vec![
+            found("DISPLAY7", "strip", strip, None),
+            found("DISPLAY5", "main", MAIN, Some((621.0, 343.0))),
+            found("DISPLAY1", "laptop", laptop, Some((344.0, 215.0))),
+        ]
+    }
+
+    #[test]
     fn saved_position_wins_over_windows() {
         let mut s = Settings::default();
-        s.positions.insert("b".into(), (1280.0, 2160.0));
-        let list = s.arrange(vec![
-            (r"\\.\DISPLAY7".into(), "b".into(), Rect { x: -1280.0, y: 1598.0, w: 1280.0, h: 400.0 }),
-            (r"\\.\DISPLAY1".into(), "a".into(), MAIN),
-        ]);
-        assert_eq!((list[0].number, list[0].placed), (1, MAIN));
-        assert_eq!((list[1].number, list[1].placed.x, list[1].placed.y), (2, 1280.0, 2160.0));
-        assert_eq!(list[1].real.x, -1280.0);
+        s.positions.insert("strip".into(), (1280.0, 2160.0));
+        let list = s.arrange(desk());
+        assert_eq!((list[2].number, list[2].placed.x, list[2].placed.y), (3, 1280.0, 2160.0));
+        assert_eq!(list[2].real.x, -1280.0);
+        // Die bisherige Anordnung bleibt in Pixeln.
+        assert_eq!(list[0].placed.w, 3200.0);
+        // In echter Größe liegt die Leiste weiterhin mittig unter dem Hauptbildschirm.
+        let (main, strip) = (list[1].physical, list[2].physical);
+        assert!((strip.y - (main.y + main.h)).abs() < 1.0);
+        assert!(((strip.x + strip.w / 2.0) - (main.x + main.w / 2.0)).abs() < 2.0);
+    }
+
+    #[test]
+    fn physical_size_respects_pixel_density() {
+        let list = Settings::default().arrange(desk());
+        let (laptop, main) = (list[0].physical, list[1].physical);
+        // Der Laptop ist gut halb so breit, trotz fast gleicher Pixelzahl.
+        assert!((laptop.w / main.w - 344.0 / 621.0).abs() < 0.001);
+        assert!((laptop.x - (main.x + main.w)).abs() < 1.0);
     }
 }
