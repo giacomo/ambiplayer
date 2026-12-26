@@ -13,6 +13,11 @@ Watch a video fullscreen on one display and AmbiPlayer blacks out all the others
 colours at the edge of the picture glow softly into them. Think of LED backlighting behind a TV,
 rendered on the monitors you already own. Or spread the film itself across several of them.
 
+![AmbiPlayer on a four-monitor desk: ambilight, black, and one film spread across the screens](docs/demo.gif)
+
+<sub>Screen capture of all four monitors, arranged as they stand. Film: *Big Buck Bunny*,
+© Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>
+
 ## Features
 
 - **Multi-monitor ambilight.** Each secondary screen is lit from the side facing the video, with
