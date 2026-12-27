@@ -204,12 +204,21 @@ impl Gpu {
             None,
         );
 
+        // Das Licht hellt nur auf: Im Schwarzen steht es voll, Senderlogos darin bleiben.
+        let lighten = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Max,
+            },
+            alpha: wgpu::BlendComponent::REPLACE,
+        };
         let cinema_pipeline = pipeline(
             "vs_full",
             "fs_cinema",
             &[Some(&texture_layout), Some(&uniform_layout)],
             wgpu::PrimitiveTopology::TriangleList,
-            Some(wgpu::BlendState::ALPHA_BLENDING),
+            Some(lighten),
         );
 
         let gpu = Gpu {

@@ -133,7 +133,7 @@ fn fs_cinema(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     if after.y { lit = min(lit, amb.warp.w); next = max(next, amb.crop.w); }
     // Zu einem beleuchteten Bildschirm läuft das Licht durch, sonst zum Rand hin aus.
     let alone = next == 0.0;
-    return vec4f(glow(pos.xy, select(next, amb.strength, alone), alone), lit);
+    return vec4f(glow(pos.xy, select(next, amb.strength, alone), alone) * lit, 1.0);
 }
 
 // ---------------------------------------------------------------- Verteiltes Bild

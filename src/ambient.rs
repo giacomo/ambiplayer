@@ -286,10 +286,24 @@ fn detect_crop(frame: &Frame, part: usize) -> Option<Crop> {
     };
     let dark_col = |x: usize| (0..32).all(|i| dark(x, (i * 2 + 1) * h / 64));
 
-    let top = bar_size(h, dark_row);
-    let bottom = bar_size(h, |i| dark_row(h - 1 - i));
-    let left = bar_size(w, dark_col);
-    let right = bar_size(w, |i| dark_col(w - 1 - i));
+    let mut top = bar_size(h, dark_row);
+    let mut bottom = bar_size(h, |i| dark_row(h - 1 - i));
+    let mut left = bar_size(w, dark_col);
+    let mut right = bar_size(w, |i| dark_col(w - 1 - i));
+
+    // Sender blenden Logo und Titel oft nur auf einer Seite in den Balken ein. Ist der gegenüber
+    // sauber, darf dieser bis zu dessen Größe reichen, solange er mindestens halb schwarz ist.
+    // Nur fürs Licht: Beim Abschneiden gingen sonst die Einblendungen halb verloren.
+    if part == LIGHT_PART {
+        let mostly = |dark_at: &dyn Fn(usize) -> bool| (0..64).filter(|&i| dark_at(i)).count() >= 32;
+        let row = |y: usize| mostly(&|i| dark((i * 2 + 1) * w / 128, y));
+        let col = |x: usize| mostly(&|i| dark(x, (i * 2 + 1) * h / 128));
+        let reach = |a: usize, b: usize, soft_a: usize, soft_b: usize| {
+            (a.max(soft_a.min(b)), b.max(soft_b.min(a)))
+        };
+        (top, bottom) = reach(top, bottom, bar_size(h, row), bar_size(h, |i| row(h - 1 - i)));
+        (left, right) = reach(left, right, bar_size(w, col), bar_size(w, |i| col(w - 1 - i)));
+    }
 
     // Ein fast komplett schwarzes Bild (Überblendung) sagt nichts über die Balken aus.
     if (top == h / 4 && bottom == h / 4) || (left == w / 4 && right == w / 4) {
@@ -316,12 +330,47 @@ fn bar_content(frame: &Frame, crop: Crop) -> [bool; 4] {
     };
     let (left, top) = (bar(crop.left, w), bar(crop.top, h));
     let (right, bottom) = (bar(1.0 - crop.right, w), bar(1.0 - crop.bottom, h));
+    // Seitlich zählt nur die Mitte, in den Ecken stehen Senderlogos.
+    let ys = h / 4..h - h / 4;
     [
-        visible(0..left, 0..h),
-        visible(0..w, 0..top),
-        visible(w - right..w, 0..h),
-        visible(0..w, h - bottom..h),
+        visible(0..left, ys.clone()),
+        centered_text(frame, 0..top),
+        visible(w - right..w, ys),
+        centered_text(frame, h - bottom..h),
     ]
+}
+
+/// Steht in den Zeilen `ys` etwas mittig, also wie ein Untertitel? Logos und Titel, die
+/// Sender links oder rechts einblenden, zählen nicht.
+fn centered_text(frame: &Frame, ys: std::ops::Range<usize>) -> bool {
+    let w = frame.width as usize;
+    let lit = |x: usize| {
+        ys.clone()
+            .step_by(2)
+            .filter(|&y| pixel(frame, x, y).iter().any(|&c| c > BAR_CONTENT))
+            .count()
+    };
+    // Zusammenhängendes wird als Ganzes beurteilt; erst eine breite Lücke trennt.
+    let counts = |(first, last, points): (usize, usize, usize)| {
+        points > 5 && ((first + last) / 2).abs_diff(w / 2) < w / 10
+    };
+    let mut block: Option<(usize, usize, usize)> = None;
+    for x in (0..w).step_by(2) {
+        let points = lit(x);
+        if points == 0 {
+            continue;
+        }
+        block = Some(match block {
+            Some((first, last, sum)) if x - last <= w / 12 => (first, x, sum + points),
+            other => {
+                if other.is_some_and(counts) {
+                    return true;
+                }
+                (x, x, points)
+            }
+        });
+    }
+    block.is_some_and(counts)
 }
 
 impl LightMap {
@@ -516,6 +565,35 @@ mod tests {
         assert!((detect_crop(&long, LIGHT_PART).unwrap().top - 40.0 / 216.0).abs() < 0.001);
         // Dort reicht der Balken nur noch bis unter die Zeile.
         assert!((detect_crop(&long, CUT_PART).unwrap().top - 20.0 / 216.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_station_logo_in_a_bar_does_not_shrink_it() {
+        // Oben links ragt ein Logo in den Balken, unten ist er sauber.
+        let frame = Frame::from_gray(384, 216, |x, y| {
+            let logo = (16..40).contains(&y) && (20..70).contains(&x);
+            if logo || (30..186).contains(&y) { 200 } else { 0 }
+        });
+        let crop = detect_crop(&frame, LIGHT_PART).unwrap();
+        assert!((crop.top - 30.0 / 216.0).abs() < 0.001);
+        assert!((crop.bottom - 186.0 / 216.0).abs() < 0.001);
+        // Beim Abschneiden bleibt das Logo ganz.
+        assert!((detect_crop(&frame, CUT_PART).unwrap().top - 16.0 / 216.0).abs() < 0.001);
+        // Und es schaltet den Balken nicht ab wie ein Untertitel.
+        assert_eq!(bar_content(&frame, crop), [false; 4]);
+    }
+
+    #[test]
+    fn a_long_title_beside_a_logo_leaves_the_bar_lit() {
+        // Logo links, Songtitel rechts der Mitte: zusammen über die Hälfte der Breite.
+        let frame = Frame::from_gray(384, 216, |x, y| {
+            let logo = (14..28).contains(&y) && (20..90).contains(&x);
+            let title = (16..24).contains(&y) && (180..360).contains(&x) && x % 4 < 2;
+            if logo || title || (36..180).contains(&y) { 200 } else { 0 }
+        });
+        let crop = detect_crop(&frame, LIGHT_PART).unwrap();
+        assert!((crop.top - 36.0 / 216.0).abs() < 0.001);
+        assert_eq!(bar_content(&frame, crop), [false; 4]);
     }
 
     #[test]

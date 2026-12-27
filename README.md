@@ -34,7 +34,8 @@ the [website](https://giacomo.github.io/ambiplayer/).
   searchable list sorted into groups, channel switching from the keyboard, and single streams.
 - **Cinema mode.** Fills the black bars around the picture on the video screen with the same
   light, also bars that are part of the film. A bar with subtitles in it stays dark, along with the
-  screen next to it. A slider sets how bright the bars are; those screens follow it.
+  screen next to it. Station logos and song titles off the centre stay visible
+  on the lit bar. A slider sets how bright the bars are; those screens follow it.
 - **One film across several screens.** Alternatively, spread the picture over your monitors like
   a video wall: undistorted, stretched to a perfect fit or as a panorama, optionally without the
   film's black bars. The remaining screens keep their ambilight.
