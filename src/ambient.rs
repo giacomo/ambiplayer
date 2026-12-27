@@ -85,6 +85,18 @@ impl Rect {
         ]
     }
 
+    /// Auf welchen Seiten bleibt zwischen `picture` und dem Rand von `self` etwas Schwarzes?
+    /// Links, oben, rechts, unten. Ein paar Zeilen Rand zählen nicht.
+    pub fn bars_around(self, picture: Rect) -> [bool; 4] {
+        let (x, y) = (self.w * 0.01, self.h * 0.01);
+        [
+            picture.x - self.x > x,
+            picture.y - self.y > y,
+            self.x + self.w - picture.x - picture.w > x,
+            self.y + self.h - picture.y - picture.h > y,
+        ]
+    }
+
     /// Kleinster Abstand zweier Rechtecke (0, wenn sie sich berühren).
     pub fn distance(self, other: Rect) -> f32 {
         let dx = (other.x - (self.x + self.w)).max(self.x - (other.x + other.w)).max(0.0);
@@ -590,6 +602,16 @@ mod tests {
         assert_eq!(video.sides_towards(below), [false, false, false, true]);
         assert_eq!(video.sides_towards(left), [true, false, false, false]);
         assert_eq!(video.sides_towards(diagonal), [false; 4]);
+    }
+
+    #[test]
+    fn bars_between_picture_and_screen_edge() {
+        let screen = Rect { x: 0.0, y: 0.0, w: 3840.0, h: 2160.0 };
+        assert_eq!(screen.bars_around(screen.fit(2.39)), [false, true, false, true]);
+        assert_eq!(screen.bars_around(screen.fit(4.0 / 3.0)), [true, false, true, false]);
+        // Ein paar Zeilen und ein Bild, das übersteht, sind keine Balken.
+        assert_eq!(screen.bars_around(screen.fit(1.79)), [false; 4]);
+        assert_eq!(screen.bars_around(screen.cover(2.39)), [false; 4]);
     }
 
     #[test]

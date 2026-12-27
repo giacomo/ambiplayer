@@ -40,7 +40,8 @@ the [website](https://giacomo.github.io/ambiplayer/).
 - **Plays what VLC plays.** MKV, MP4, AVI, WebM and many more, with audio track and subtitle
   selection.
 - **Black bar detection.** Letterboxed films light the room with the picture, not with the black
-  bars, even when subtitles sit inside them.
+  bars, even when subtitles sit inside them. A screen next to a bar stays dark, unless cinema
+  mode lights the bar or the bar is cut off the spread film.
 - **English and German.** The interface is English by default; switch the language in the
   settings.
 - **Stays out of the way.** Controls and mouse pointer hide after 5 seconds in fullscreen, and

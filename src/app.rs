@@ -572,26 +572,52 @@ impl App {
     /// Merkt sich, wo Balken sind. Liefert `true`, wenn eine Seite dazugekommen ist.
     fn note_bars(&mut self) -> bool {
         let Some((screen, src)) = self.cinema_picture() else { return false };
-        let found = [
-            src.x >= 1.0,
-            src.y >= 1.0,
-            screen.w - src.x - src.w >= 1.0,
-            screen.h - src.y - src.h >= 1.0,
-        ];
         let mut new = false;
-        for (seen, here) in self.light.barred.iter_mut().zip(found) {
+        for (seen, here) in self.light.barred.iter_mut().zip(screen.bars_around(src)) {
             new |= here && !*seen;
             *seen |= here;
         }
         new
     }
 
-    /// 1, solange die Balken neben diesem Bildschirm leuchten; steht dort ein Untertitel,
-    /// geht er mit dem Balken aus.
+    /// Auf welchen Seiten des Videobildschirms im Vollbild ein Balken zu sehen ist.
+    fn black_sides(&self) -> [bool; 4] {
+        let none = [false; 4];
+        let Some(gpu) = &self.gpu else { return none };
+        let Some(aspect) = gpu.video_aspect() else { return none };
+        if !self.fullscreen || self.settings_open {
+            return none;
+        }
+        // Balken, die im Film selbst stecken.
+        let inside = self.light.cinema_bars.crop();
+        if let Some(span) = self.span() {
+            let Some(video) = self.video_monitor().and_then(|i| self.monitors.get(i)) else {
+                return none;
+            };
+            let picture = match span.fit {
+                Fit::Keep => span.picture,
+                Fit::Perfect | Fit::Panorama => perfect_picture(&span.boxes, video.physical),
+            };
+            // Beim Verteilen lassen sie sich abschneiden, dann reicht der Film an ihre Stelle.
+            let shown = if self.settings.crop_bars { picture } else { inside.apply(picture) };
+            return video.physical.bars_around(shown);
+        }
+        let Some(main) = &self.main else { return none };
+        let config = &main.surface.config;
+        let screen = Rect { x: 0.0, y: 0.0, w: config.width as f32, h: config.height as f32 };
+        screen.bars_around(inside.apply(screen.fit(aspect)))
+    }
+
+    /// Was von einem Nebenbildschirm neben einem Balken bleibt. Ohne Cinema Mode ist er
+    /// aus. Mit leuchtet er wie der Balken und geht bei Untertiteln mit ihm aus.
     fn beside_bar(&self, monitor: &Monitor) -> f32 {
         let video = self.video_monitor().and_then(|i| self.monitors.get(i));
-        let Some(video) = video.filter(|_| self.cinema_on()) else { return 1.0 };
+        let Some(video) = video else { return 1.0 };
         let sides = video.placed.sides_towards(monitor.placed);
+        if !self.cinema_on() {
+            let dark = sides.iter().zip(self.black_sides()).any(|(&there, bar)| there && bar);
+            return if dark { 0.0 } else { 1.0 };
+        }
         (0..4)
             .filter(|&i| sides[i] && self.light.barred[i])
             .fold(1.0, |level, i| level.min(self.light.lit[i]))
