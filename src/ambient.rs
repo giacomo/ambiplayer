@@ -224,7 +224,8 @@ impl SteadyCrop {
 
     pub fn crop(&self) -> Crop {
         // An der Kante blutet Farbe ins Schwarz, deshalb einen Hauch mehr abschneiden.
-        let trim = |size: f32| if size > 0.0 { size + 0.004 } else { 0.0 };
+        // Ein, zwei dunkle Pixel am Rand sind kein Balken.
+        let trim = |size: f32| if size > 0.005 { size + 0.004 } else { 0.0 };
         let (s, v) = (trim(self.horizontal.size), trim(self.vertical.size));
         Crop { left: s, top: v, right: 1.0 - s, bottom: 1.0 - v }
     }
@@ -277,32 +278,48 @@ fn bar_size(len: usize, is_dark: impl Fn(usize) -> bool) -> usize {
 fn detect_crop(frame: &Frame, part: usize) -> Option<Crop> {
     let (w, h) = (frame.width as usize, frame.height as usize);
     let dark = |x: usize, y: usize| pixel(frame, x, y).iter().all(|&c| (c as u32) < BAR_THRESHOLD);
+    // Zuerst seitlich (4:3): Fürs Licht zählt nur die mittlere Höhe, in den Ecken stehen
+    // Senderlogos und Titel.
+    let dark_col = |x: usize| {
+        (0..32).all(|i| {
+            let y = match part {
+                LIGHT_PART => h / 4 + (i * 2 + 1) * h / 128,
+                _ => (i * 2 + 1) * h / 64,
+            };
+            dark(x, y)
+        })
+    };
+    let left = bar_size(w, dark_col);
+    let right = bar_size(w, |i| dark_col(w - 1 - i));
+
+    // Zeilen werden nur zwischen den seitlichen Balken geprüft, sonst gälte bei 4:3 das
+    // Schwarz daneben als Balken oben und unten.
+    let side = Some(left.min(right)).filter(|&s| s < w / 4).unwrap_or(0);
+    let inner = w - 2 * side;
     // Nur außen prüfen: mittig im Balken stehen oft Untertitel.
     let dark_row = |y: usize| {
         (0..24).all(|i| {
-            let x = (i * 2 + 1) * w / part;
-            dark(x, y) && dark(w - 1 - x, y)
+            let x = (i * 2 + 1) * inner / part;
+            dark(side + x, y) && dark(w - 1 - side - x, y)
         })
     };
-    let dark_col = |x: usize| (0..32).all(|i| dark(x, (i * 2 + 1) * h / 64));
-
     let mut top = bar_size(h, dark_row);
     let mut bottom = bar_size(h, |i| dark_row(h - 1 - i));
-    let mut left = bar_size(w, dark_col);
-    let mut right = bar_size(w, |i| dark_col(w - 1 - i));
 
-    // Sender blenden Logo und Titel oft nur auf einer Seite in den Balken ein. Ist der gegenüber
-    // sauber, darf dieser bis zu dessen Größe reichen, solange er mindestens halb schwarz ist.
-    // Nur fürs Licht: Beim Abschneiden gingen sonst die Einblendungen halb verloren.
+    // Sender blenden Logos und Titel in die Balken oben und unten ein, oft in beide zugleich.
+    // Fürs Licht zählt deshalb auch eine Zeile, die zu drei Vierteln schwarz ist. Ist die
+    // Gegenseite schon größer, reicht sogar die Hälfte bis dorthin (langer Titel). Nur fürs Licht:
+    // Beim Abschneiden gingen sonst die Einblendungen halb verloren.
     if part == LIGHT_PART {
-        let mostly = |dark_at: &dyn Fn(usize) -> bool| (0..64).filter(|&i| dark_at(i)).count() >= 32;
-        let row = |y: usize| mostly(&|i| dark((i * 2 + 1) * w / 128, y));
-        let col = |x: usize| mostly(&|i| dark(x, (i * 2 + 1) * h / 128));
-        let reach = |a: usize, b: usize, soft_a: usize, soft_b: usize| {
-            (a.max(soft_a.min(b)), b.max(soft_b.min(a)))
+        let black =
+            |y: usize| (0..64).filter(|i| dark(side + (i * 2 + 1) * inner / 128, y)).count();
+        let soft = |least: usize| {
+            (bar_size(h, |i| black(i) >= least), bar_size(h, |i| black(h - 1 - i) >= least))
         };
-        (top, bottom) = reach(top, bottom, bar_size(h, row), bar_size(h, |i| row(h - 1 - i)));
-        (left, right) = reach(left, right, bar_size(w, col), bar_size(w, |i| col(w - 1 - i)));
+        let (most_top, most_bottom) = soft(48);
+        (top, bottom) = (top.max(most_top), bottom.max(most_bottom));
+        let (half_top, half_bottom) = soft(32);
+        (top, bottom) = (top.max(half_top.min(bottom)), bottom.max(half_bottom.min(top)));
     }
 
     // Ein fast komplett schwarzes Bild (Überblendung) sagt nichts über die Balken aus.
@@ -584,6 +601,35 @@ mod tests {
     }
 
     #[test]
+    fn logos_in_both_bars_do_not_shrink_them() {
+        // Filmlogo oben links, Senderlogo unten rechts: keine Seite ist sauber.
+        let frame = Frame::from_gray(384, 216, |x, y| {
+            let film = (20..34).contains(&y) && (14..56).contains(&x);
+            let station = (182..200).contains(&y) && (322..362).contains(&x);
+            if film || station || (30..186).contains(&y) { 200 } else { 0 }
+        });
+        let crop = detect_crop(&frame, LIGHT_PART).unwrap();
+        assert!((crop.top - 30.0 / 216.0).abs() < 0.001);
+        assert!((crop.bottom - 186.0 / 216.0).abs() < 0.001);
+        assert_eq!(bar_content(&frame, crop), [false; 4]);
+    }
+
+    #[test]
+    fn logos_in_the_side_bars_do_not_shrink_them() {
+        // Ein 4:3-Bild mit Logo links und Titel rechts, beide ragen ins Bild.
+        let frame = Frame::from_gray(384, 216, |x, y| {
+            let logo = (18..50).contains(&y) && (24..76).contains(&x);
+            let title = (26..32).contains(&y) && (300..364).contains(&x);
+            if logo || title || (48..336).contains(&x) { 200 } else { 0 }
+        });
+        let crop = detect_crop(&frame, LIGHT_PART).unwrap();
+        assert!((crop.left - 48.0 / 384.0).abs() < 0.001);
+        assert!((crop.right - 336.0 / 384.0).abs() < 0.001);
+        assert_eq!((crop.top, crop.bottom), (0.0, 1.0));
+        assert_eq!(bar_content(&frame, crop), [false; 4]);
+    }
+
+    #[test]
     fn a_long_title_beside_a_logo_leaves_the_bar_lit() {
         // Logo links, Songtitel rechts der Mitte: zusammen über die Hälfte der Breite.
         let frame = Frame::from_gray(384, 216, |x, y| {
@@ -664,6 +710,14 @@ mod tests {
         assert!(l < 2.0 && r > 0.0);
         // Passt das Bild ohnehin, wird nichts verzerrt.
         assert_eq!(panorama_warp(800.0, 800.0, 800.0), (1.0, 1.0));
+    }
+
+    #[test]
+    fn a_tiny_leftover_is_no_bar() {
+        let mut bars = SteadyCrop::default();
+        bars.horizontal.size = 1.0 / 1920.0;
+        let crop = bars.crop();
+        assert_eq!((crop.left, crop.right), (0.0, 1.0));
     }
 
     #[test]
