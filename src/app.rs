@@ -1660,6 +1660,7 @@ impl ApplicationHandler<UserEvent> for App {
                     light.analyze(frame);
                 });
                 if fresh {
+                    gpu.set_video_aspect(self.player.video_aspect());
                     self.video_seen = true;
                     if self.visual_on {
                         self.stop_visual();

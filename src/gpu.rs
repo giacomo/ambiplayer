@@ -50,6 +50,8 @@ pub struct Gpu {
     wall_pipeline: wgpu::RenderPipeline,
     cinema_pipeline: wgpu::RenderPipeline,
     video: Option<Texture>,
+    /// Seitenverhältnis laut Videospur, falls es von dem der Bilddaten abweicht.
+    aspect: Option<f32>,
 }
 
 pub struct AmbientSlot {
@@ -235,6 +237,7 @@ impl Gpu {
             wall_pipeline,
             cinema_pipeline,
             video: None,
+            aspect: None,
         };
         let surface = gpu.configure_new(window, surface);
         Ok((gpu, surface))
@@ -290,6 +293,7 @@ impl Gpu {
     }
 
     pub fn upload_frame(&mut self, frame: &Frame) {
+        self.aspect = None;
         let size_matches = self
             .video
             .as_ref()
@@ -323,7 +327,15 @@ impl Gpu {
 
     /// Seitenverhältnis des aktuellen Videobilds.
     pub fn video_aspect(&self) -> Option<f32> {
-        self.video.as_ref().map(|t| t.texture.width() as f32 / t.texture.height() as f32)
+        let video = self.video.as_ref()?;
+        let data = video.texture.width() as f32 / video.texture.height() as f32;
+        Some(self.aspect.unwrap_or(data))
+    }
+
+    /// VLC streckt das Bild manchmal auf etwas andere Maße, als es hat (etwa 1090 statt 1080
+    /// Zeilen bei Sendern). Angezeigt wird es im richtigen Verhältnis.
+    pub fn set_video_aspect(&mut self, aspect: Option<f32>) {
+        self.aspect = aspect;
     }
 
     /// Zeichnet das Video in das angegebene Pixelrechteck.

@@ -77,6 +77,7 @@ api! {
     libvlc_media_new_path: fn(Handle, *const c_char) -> Handle;
     libvlc_media_new_location: fn(Handle, *const c_char) -> Handle;
     libvlc_media_release: fn(Handle);
+    libvlc_video_get_size: fn(Handle, c_uint, *mut c_uint, *mut c_uint) -> c_int;
     libvlc_media_tracks_get: fn(Handle, *mut *mut *mut MediaTrack) -> c_uint;
     libvlc_media_tracks_release: fn(*mut *mut MediaTrack, c_uint);
     libvlc_media_player_new: fn(Handle) -> Handle;
@@ -398,6 +399,19 @@ impl Player {
     }
 
     /// Ruft `f` mit dem neuesten Bild auf, falls seit dem letzten Aufruf eines ankam.
+    /// Seitenverhältnis des laufenden Videos. Bei Sendern kennt VLC die Maße erst, wenn schon
+    /// Bilder ankommen, also nach dem Festlegen der Bildgröße.
+    pub fn video_aspect(&self) -> Option<f32> {
+        let size = unsafe { video_geometry(&self.shared) }.or_else(|| {
+            let (mut width, mut height) = (0, 0);
+            let found = unsafe {
+                (self.api.libvlc_video_get_size)(self.player, 0, &mut width, &mut height)
+            };
+            (found == 0).then_some((width as f64, height as f64))
+        });
+        size.filter(|&(w, h)| w > 0.0 && h > 0.0).map(|(w, h)| (w / h) as f32)
+    }
+
     pub fn with_new_frame(&self, f: impl FnOnce(&Frame)) -> bool {
         self.shared.notified.store(false, Ordering::Release);
         let mut front = self.shared.front.lock().unwrap();
