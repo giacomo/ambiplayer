@@ -12,6 +12,7 @@ mod layout;
 mod platform;
 mod settings_ui;
 mod ui;
+mod visualizer;
 mod vlc;
 
 use winit::event_loop::EventLoop;

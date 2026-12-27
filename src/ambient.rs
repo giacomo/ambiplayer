@@ -338,6 +338,21 @@ impl LightMap {
             self.cinema_bars.observe(found);
         }
         self.content = bar_content(frame, self.cinema_bars.crop());
+        self.sample(frame);
+    }
+
+    /// Ein selbst gezeichnetes Bild (Visualizer): ganz auswerten, ohne nach Balken zu suchen.
+    pub fn analyze_full(&mut self, frame: &Frame) {
+        self.crop = Crop::default();
+        self.bars = SteadyCrop::default();
+        self.cinema_bars = SteadyCrop::default();
+        self.content = [false; 4];
+        self.sample(frame);
+    }
+
+    /// Verkleinert den Ausschnitt `crop` des Bilds zur Farbkarte.
+    fn sample(&mut self, frame: &Frame) {
+        let (w, h) = (frame.width as usize, frame.height as usize);
         let c = self.crop;
         let (x0, y0) = (c.left * w as f32, c.top * h as f32);
         let cell_w = (c.right - c.left) * w as f32 / LIGHT_W as f32;

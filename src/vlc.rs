@@ -94,6 +94,7 @@ api! {
     libvlc_audio_get_track: fn(Handle) -> c_int;
     libvlc_audio_set_track: fn(Handle, c_int) -> c_int;
     libvlc_audio_get_track_description: fn(Handle) -> *mut TrackDescription;
+    libvlc_video_get_track_count: fn(Handle) -> c_int;
     libvlc_video_get_spu: fn(Handle) -> c_int;
     libvlc_video_set_spu: fn(Handle, c_int) -> c_int;
     libvlc_video_get_spu_description: fn(Handle) -> *mut TrackDescription;
@@ -120,6 +121,14 @@ impl Frame {
         let bytes = pitch as usize * lines as usize;
         self.blocks.resize(bytes.div_ceil(32), Block([0; 32]));
         (self.width, self.height, self.pitch) = (width, height, pitch);
+    }
+
+    /// Fläche zum Selberzeichnen: Pixel im Format BGRX, Zeile an Zeile.
+    pub fn canvas(&mut self, width: u32, height: u32) -> &mut [u8] {
+        self.resize(width, height, width * 4, height);
+        let len = self.pitch as usize * height as usize;
+        // SAFETY: `blocks` wurde gerade auf mindestens `len` Bytes gebracht.
+        unsafe { std::slice::from_raw_parts_mut(self.blocks.as_mut_ptr().cast(), len) }
     }
 
     /// Testbild aus einer Funktion (x, y) -> Grauwert.
@@ -460,6 +469,11 @@ impl Player {
             unsafe { (self.api.libvlc_track_description_list_release)(list) };
         }
         out
+    }
+
+    /// Zahl der Videospuren; 0 oder weniger bei einem reinen Lied.
+    pub fn video_tracks(&self) -> i32 {
+        unsafe { (self.api.libvlc_video_get_track_count)(self.player) }
     }
 
     pub fn audio_tracks(&self) -> (i32, Vec<(i32, String)>) {

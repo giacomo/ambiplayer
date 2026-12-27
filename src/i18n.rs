@@ -108,7 +108,7 @@ pub struct Texts {
 }
 
 const ENGLISH: Texts = Texts {
-    drop_hint: "Drop a video here or choose one with “Open” (key O)",
+    drop_hint: "Drop a video or a song here or choose one with “Open” (key O)",
     key_hint: "F fullscreen · Space pause · Arrow keys: seek and volume · A other screens · C cinema mode · S spread · E settings",
     open: "Open",
     space_key: "Space",
@@ -156,8 +156,8 @@ const ENGLISH: Texts = Texts {
     done: "Done (Esc)",
     language: "Language",
 
-    open_video: "Open video",
-    videos: "Videos",
+    open_video: "Open video or music",
+    videos: "Videos and music",
     all_files: "All files",
 
     vlc_missing: "VLC was not found. Please install the 64-bit version from videolan.org.",
@@ -172,7 +172,7 @@ const ENGLISH: Texts = Texts {
 };
 
 const GERMAN: Texts = Texts {
-    drop_hint: "Video hierher ziehen oder mit „Öffnen“ (Taste O) wählen",
+    drop_hint: "Video oder Lied hierher ziehen oder mit „Öffnen“ (Taste O) wählen",
     key_hint: "F Vollbild · Leertaste Pause · Pfeiltasten: spulen und Lautstärke · A andere Bildschirme · C Kinomodus · S verteilen · E Einstellungen",
     open: "Öffnen",
     space_key: "Leertaste",
@@ -220,8 +220,8 @@ const GERMAN: Texts = Texts {
     done: "Fertig (Esc)",
     language: "Sprache",
 
-    open_video: "Video öffnen",
-    videos: "Videos",
+    open_video: "Video oder Musik öffnen",
+    videos: "Videos und Musik",
     all_files: "Alle Dateien",
 
     vlc_missing: "VLC wurde nicht gefunden. Bitte die 64-Bit-Version von videolan.org installieren.",

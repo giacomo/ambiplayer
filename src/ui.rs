@@ -64,6 +64,8 @@ pub struct View<'a> {
     pub crop_bars: bool,
     pub zoom: f32,
     pub error: Option<&'a str>,
+    /// Name des Lieds, solange der Visualizer läuft.
+    pub title: Option<&'a str>,
 }
 
 fn clock(ms: i64) -> String {
@@ -78,6 +80,13 @@ fn clock(ms: i64) -> String {
 /// Zeichnet die Oberfläche und liefert die Höhe der Leiste in Punkten.
 pub fn draw(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) -> f32 {
     let height = if view.show_controls { controls(ui, view, actions) } else { 0.0 };
+
+    if let Some(title) = view.title {
+        let top = ui.max_rect().center_top() + vec2(0.0, 28.0);
+        let font = egui::FontId::proportional(22.0);
+        let color = Color32::from_white_alpha(190);
+        ui.painter().text(top, egui::Align2::CENTER_TOP, title, font, color);
+    }
 
     let message = match view.error {
         Some(e) => Some(RichText::new(e).color(Color32::from_rgb(255, 140, 120))),

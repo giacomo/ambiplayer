@@ -28,6 +28,8 @@ the [website](https://giacomo.github.io/ambiplayer/).
 - **Multi-monitor ambilight.** Each secondary screen is lit from the side facing the video, with
   a smooth falloff into black. Developed on a four-monitor setup.
 - **Three modes for the other screens.** Ambilight, plain black, or off (left as they are).
+- **Music with a visualizer.** MP3, FLAC, WAV, M4A, Opus and other songs play with a spectrum
+  that moves to the sound, on one screen or spread over several, with the ambilight following it.
 - **Cinema mode.** Fills the black bars around the picture on the video screen with the same
   light, also bars that are part of the film. A bar with subtitles in it stays dark, along with the
   screen next to it. A slider sets how bright the bars are; those screens follow it.
@@ -166,6 +168,7 @@ folder, the `VLC_DIR` environment variable, then the installed version.
 | `src/app.rs` | Windows, input and application flow |
 | `src/vlc.rs` | libVLC bindings and frame handover |
 | `src/ambient.rs` | Colour analysis and light calculation |
+| `src/visualizer.rs` | Spectrum picture for songs |
 | `src/layout.rs` | Monitor arrangement and saved settings |
 | `src/gpu.rs`, `src/shader.wgsl` | Rendering |
 | `src/ui.rs`, `src/settings_ui.rs` | Control bar and settings screen |
@@ -182,6 +185,7 @@ Run the tests with `cargo test`.
 .\release patch      # 0.1.0 -> 0.1.1
 .\release minor      # 0.1.0 -> 0.2.0
 .\release major      # 0.1.0 -> 1.0.0
+.\release 0.2.5      # exactly this version
 ```
 
 One command raises the version number, runs the tests, builds, commits, tags, pushes and publishes

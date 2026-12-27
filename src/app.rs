@@ -21,7 +21,8 @@ use crate::i18n::Texts;
 use crate::layout::{self, Fit, Found, Monitor, Others, Settings};
 use crate::settings_ui::{self, Canvas, SettingsView};
 use crate::ui::{self, Action};
-use crate::vlc::{Player, State};
+use crate::visualizer::{self, Visualizer};
+use crate::vlc::{Frame, Player, State};
 
 const HIDE_AFTER: Duration = Duration::from_secs(5);
 /// Erst sind die Nebenbildschirme schwarz, dann blendet das Licht ein.
@@ -98,6 +99,15 @@ pub struct App {
     player: Player,
 
     light: LightMap,
+    /// Bei Liedern zeichnet der Visualizer das Bild.
+    visualizer: Visualizer,
+    visual_on: bool,
+    visual_frame: Frame,
+    /// Größe eines stillstehenden Bilds, das nicht neu gezeichnet werden muss.
+    visual_still: Option<(u32, u32)>,
+    visual_time: Instant,
+    /// Von dieser Datei kam schon ein Videobild.
+    video_seen: bool,
     settings: Settings,
     monitors: Vec<Monitor>,
     settings_open: bool,
@@ -161,6 +171,12 @@ impl App {
             gpu: None,
             player,
             light: LightMap::default(),
+            visualizer: Visualizer::default(),
+            visual_on: false,
+            visual_frame: Frame::default(),
+            visual_still: None,
+            visual_time: now,
+            video_seen: false,
             settings,
             monitors: Vec::new(),
             settings_open: false,
@@ -215,6 +231,8 @@ impl App {
 
     fn open(&mut self, path: PathBuf) {
         self.error = None;
+        self.video_seen = false;
+        self.stop_visual();
         match self.player.open(&path, self.texts()) {
             Ok(()) => {
                 if let Some(gpu) = &mut self.gpu {
@@ -239,15 +257,14 @@ impl App {
         let proxy = self.proxy.clone();
         let t = self.texts();
         std::thread::spawn(move || {
+            let mut media = vec![
+                "mkv", "mp4", "avi", "mov", "webm", "m4v", "wmv", "flv", "ts", "m2ts", "mpg",
+                "mpeg", "ogv", "3gp", "vob",
+            ];
+            media.extend(visualizer::audio_extensions());
             let file = rfd::FileDialog::new()
                 .set_title(t.open_video)
-                .add_filter(
-                    t.videos,
-                    &[
-                        "mkv", "mp4", "avi", "mov", "webm", "m4v", "wmv", "flv", "ts", "m2ts",
-                        "mpg", "mpeg", "ogv", "3gp", "vob",
-                    ],
-                )
+                .add_filter(t.videos, &media)
                 .add_filter(t.all_files, &["*"])
                 .pick_file();
             let _ = proxy.send_event(UserEvent::Picked(file));
@@ -464,7 +481,9 @@ impl App {
         let crop = if self.settings.crop_bars { self.light.bars.crop() } else { Crop::default() };
         let aspect = self.gpu.as_ref()?.video_aspect()? * (crop.right - crop.left)
             / (crop.bottom - crop.top);
-        let fit = self.settings.fit;
+        // Der Visualizer hat kein Seitenverhältnis zu wahren: Jeder Bildschirm zeigt die volle
+        // Höhe, damit die Balken überall unten anfangen.
+        let fit = if self.visual_on { Fit::Perfect } else { self.settings.fit };
         let mut warp = [0.0; 4];
         if fit == Fit::Panorama {
             // Die Bildmitte liegt auf dem Videobildschirm, nicht auf einer Fuge.
@@ -554,7 +573,12 @@ impl App {
 
     /// Cinema Mode greift nur im Vollbild und ohne verteilten Film.
     fn cinema_on(&self) -> bool {
-        self.settings.cinema && self.fullscreen && !self.settings_open && self.span().is_none()
+        // Der Visualizer füllt seinen Bildschirm selbst, da gibt es keine Balken.
+        self.settings.cinema
+            && !self.visual_on
+            && self.fullscreen
+            && !self.settings_open
+            && self.span().is_none()
     }
 
     /// Videobildschirm und sichtbares Bild darauf, in Pixeln des Hauptfensters.
@@ -585,7 +609,7 @@ impl App {
         let none = [false; 4];
         let Some(gpu) = &self.gpu else { return none };
         let Some(aspect) = gpu.video_aspect() else { return none };
-        if !self.fullscreen || self.settings_open {
+        if !self.fullscreen || self.settings_open || self.visual_on {
             return none;
         }
         // Balken, die im Film selbst stecken.
@@ -729,6 +753,68 @@ impl App {
         self.settings.span_on = !self.settings.span_on && !self.settings.span.is_empty();
     }
 
+    fn stop_visual(&mut self) {
+        self.visual_on = false;
+        self.visual_still = None;
+        self.visualizer.stop();
+    }
+
+    /// Hat die Datei nur Ton, übernimmt der Visualizer.
+    fn check_sound_only(&mut self, state: State) {
+        if self.visual_on || self.video_seen {
+            return;
+        }
+        if !matches!(state, State::Loading | State::Playing | State::Paused | State::Ended) {
+            return;
+        }
+        let Some(path) = self.player.path() else { return };
+        // Unbekannte Endung: kurz abwarten, ob VLC eine Videospur findet.
+        let sound_only = visualizer::is_audio_file(path)
+            || (state == State::Playing
+                && self.player.time_ms() > 700
+                && self.player.video_tracks() <= 0);
+        if sound_only {
+            self.visual_on = true;
+            self.visual_time = Instant::now();
+            self.visualizer.start();
+            self.light.clear();
+        }
+    }
+
+    /// Größe des Visualizer-Bilds: so geformt wie die Fläche, auf der es zu sehen ist.
+    fn visual_size(&self) -> Option<(u32, u32)> {
+        let aspect = match self.span() {
+            Some(span) => span.area.w / span.area.h,
+            None => {
+                let config = &self.main.as_ref()?.surface.config;
+                // Im Fenster liegt die Leiste unter dem Bild.
+                let reserved = if self.fullscreen { 0.0 } else { self.bar_height };
+                config.width as f32 / (config.height as f32 - reserved).max(1.0)
+            }
+        };
+        let width = (720.0 * aspect).clamp(640.0, 2048.0).round();
+        Some((width as u32, (width / aspect).round().max(2.0) as u32))
+    }
+
+    fn draw_visual(&mut self) {
+        let now = Instant::now();
+        let dt = (now - self.visual_time).as_secs_f32().min(0.1);
+        self.visual_time = now;
+        let moving = self.visualizer.update(dt);
+        let Some((width, height)) = self.visual_size() else { return };
+        if !moving && self.visual_still == Some((width, height)) {
+            return;
+        }
+        self.visual_still = (!moving).then_some((width, height));
+        let Some(gpu) = &mut self.gpu else { return };
+        self.visualizer.draw(&mut self.visual_frame, width, height);
+        gpu.upload_frame(&self.visual_frame);
+        self.light.analyze_full(&self.visual_frame);
+        self.advance_light();
+        self.redraw_main();
+        self.redraw_overlays();
+    }
+
     /// Führt die Lichtfarben weiter.
     fn advance_light(&mut self) {
         let now = Instant::now();
@@ -773,6 +859,10 @@ impl App {
         let show_controls = self.controls_visible();
         let video_monitor = self.video_monitor();
         let texts = self.texts();
+        let title = self
+            .visual_on
+            .then(|| self.player.path()?.file_stem()?.to_str().map(str::to_owned))
+            .flatten();
         let wall = self.span().and_then(|span| {
             let monitor = self.monitors.get(video_monitor?)?;
             Some(self.wall_uniform(monitor, &span))
@@ -801,6 +891,7 @@ impl App {
             crop_bars: self.settings.crop_bars,
             zoom: self.settings.zoom,
             error: self.error.as_deref(),
+            title: title.as_deref(),
         };
         let settings_view = self.settings_open.then(|| SettingsView {
             language: self.settings.language,
@@ -911,6 +1002,7 @@ impl App {
             Action::TogglePause => self.player.toggle_pause(),
             Action::Stop => {
                 self.player.stop();
+                self.stop_visual();
                 if let Some(gpu) = &mut self.gpu {
                     gpu.clear_video();
                 }
@@ -1043,6 +1135,11 @@ impl App {
             self.player.apply_volume(self.volume, self.muted);
         }
 
+        self.check_sound_only(state);
+        if self.visual_on {
+            self.draw_visual();
+        }
+
         let fading = !self.overlays.is_empty() && self.fade() < 1.0;
         if self.light_moving {
             self.advance_light();
@@ -1067,7 +1164,8 @@ impl App {
             self.redraw_main();
         }
 
-        let wait = if fading || self.light_moving { 15 } else { 200 };
+        let animating = self.visual_on && self.visual_still.is_none();
+        let wait = if fading || self.light_moving || animating { 15 } else { 200 };
         self.next_tick = now + Duration::from_millis(wait);
         for deadline in [self.ui_repaint, self.focus_check].into_iter().flatten() {
             self.next_tick = self.next_tick.min(deadline.max(now + Duration::from_millis(10)));
@@ -1149,6 +1247,10 @@ impl ApplicationHandler<UserEvent> for App {
                     light.analyze(frame);
                 });
                 if fresh {
+                    self.video_seen = true;
+                    if self.visual_on {
+                        self.stop_visual();
+                    }
                     self.advance_light();
                     self.redraw_main();
                     self.redraw_overlays();

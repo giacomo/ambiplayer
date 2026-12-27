@@ -24,6 +24,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 log = "0.4.35"
+wasapi = "0.28.0"
 
 [profile.release]
 lto = "thin"
