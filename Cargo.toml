@@ -1,6 +1,6 @@
 [package]
 name = "ambiplayer"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2024"
 description = "Video player that turns your other monitors into ambient lighting"
 license = "GPL-3.0-or-later"
