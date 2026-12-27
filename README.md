@@ -18,6 +18,10 @@ rendered on the monitors you already own. Or spread the film itself across sever
 <sub>Screen capture of all four monitors, arranged as they stand. Film: *Big Buck Bunny*,
 © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>
 
+[![Download for Windows](https://img.shields.io/badge/Download%20for-Windows-0078D6?style=for-the-badge)](https://github.com/giacomo/ambiplayer/releases/latest)
+
+Ready to run, no build needed. See [Getting started](#getting-started).
+
 ## Features
 
 - **Multi-monitor ambilight.** Each secondary screen is lit from the side facing the video, with
@@ -48,15 +52,25 @@ rendered on the monitors you already own. Or spread the film itself across sever
 
 ## Getting started
 
+### Download
+
+1. Install [VLC media player](https://www.videolan.org/) 3.x, **64-bit**, if you do not have it.
+2. Get the `windows-x64.zip` from the [latest release](https://github.com/giacomo/ambiplayer/releases/latest)
+   and unzip it anywhere.
+3. Start `AmbiPlayer.exe`. It is not code-signed, so Windows SmartScreen may warn you: choose
+   **More info**, then **Run anyway**.
+
+Then open a video with the **Open** button or drag a file onto the window, and press
+<kbd>F</kbd> for fullscreen.
+
+### Build from source
+
 ```powershell
 git clone https://github.com/giacomo/ambiplayer.git
 cd ambiplayer
 cargo build --release
 .\target\release\ambiplayer.exe
 ```
-
-Open a video with the **Open** button or drag a file onto the window, then press
-<kbd>F</kbd> for fullscreen.
 
 ### Command line
 
