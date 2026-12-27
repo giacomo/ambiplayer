@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AmbiPlayer: your other monitors, lit by the film</title>
+<meta name="description" content="A free video player for Windows that turns your other monitors into ambient lighting, or spreads one film across them.">
+<meta property="og:title" content="AmbiPlayer">
+<meta property="og:description" content="A free video player for Windows that turns your other monitors into ambient lighting.">
+<meta property="og:image" content="https://giacomo.github.io/ambiplayer/poster.jpg">
+<meta property="og:url" content="https://giacomo.github.io/ambiplayer/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.png">
+<style>
+:root { --bg: #0d0f13; --card: #15181e; --line: #262a33; --text: #e9ebf0; --muted: #9aa2b1; --accent: #ffa53c; }
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.6 "Segoe UI", system-ui, sans-serif; overflow-x: hidden; }
+a { color: var(--accent); }
+.wrap { max-width: 1040px; margin: 0 auto; padding: 0 20px; }
+nav { display: flex; align-items: center; gap: 12px; padding: 18px 0; }
+nav img { width: 34px; height: 34px; }
+nav strong { margin-right: auto; font-size: 19px; }
+nav a { color: var(--muted); text-decoration: none; }
+nav a:hover { color: var(--text); }
+header { text-align: center; padding: 44px 0 40px; }
+h1 { font-size: clamp(34px, 6vw, 60px); line-height: 1.1; margin: 0 0 16px; letter-spacing: -0.02em; }
+header p { color: var(--muted); font-size: 20px; max-width: 660px; margin: 0 auto 28px; }
+.buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+.button { display: inline-block; padding: 13px 26px; border-radius: 10px; font-weight: 600; text-decoration: none; border: 1px solid var(--line); color: var(--text); }
+.button.primary { background: var(--accent); border-color: var(--accent); color: #17120a; }
+.button:hover { filter: brightness(1.12); }
+small, .small { color: var(--muted); font-size: 14px; }
+header small { display: block; margin-top: 16px; }
+figure { position: relative; margin: 0 0 14px; isolation: isolate; }
+figure canvas { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; filter: blur(60px) saturate(2.4) brightness(1.5); transform: scale(1.1, 1.18); opacity: .9; }
+video { display: block; width: 100%; height: auto; border-radius: 14px; border: 1px solid var(--line); background: var(--bg); }
+.credit { text-align: center; margin: 0 0 72px; position: relative; }
+h2 { font-size: 30px; margin: 0 0 22px; }
+section { margin-bottom: 72px; position: relative; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 22px; }
+.card h3 { margin: 0 0 6px; font-size: 19px; }
+.card p { margin: 0; color: var(--muted); }
+ol { padding-left: 22px; }
+li { margin-bottom: 8px; }
+kbd { background: var(--card); border: 1px solid var(--line); border-bottom-width: 3px; border-radius: 6px; padding: 1px 8px; font: 14px Consolas, monospace; }
+.keys { display: flex; flex-wrap: wrap; gap: 10px 26px; padding: 0; list-style: none; color: var(--muted); }
+footer { border-top: 1px solid var(--line); padding: 28px 0 44px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav>
+  <img src="icon.png" alt="">
+  <strong>AmbiPlayer</strong>
+  <a href="#start">Get started</a>
+  <a href="https://github.com/giacomo/ambiplayer">GitHub</a>
+</nav>
+
+<header>
+  <h1>Your other monitors,<br>lit by the film.</h1>
+  <p>Watch on one screen while the others glow with the colours at the edge of the picture. Or spread the film across all of them.</p>
+  <div class="buttons">
+    <a class="button primary" href="https://github.com/giacomo/ambiplayer/releases/latest">Download for Windows</a>
+    <a class="button" href="https://github.com/giacomo/ambiplayer">View the source</a>
+  </div>
+  <small>Free and open source (GPL-3.0) · Windows · needs VLC 3 (64-bit)</small>
+</header>
+
+<figure>
+  <canvas width="32" height="18" aria-hidden="true"></canvas>
+  <video controls muted loop playsinline preload="metadata" poster="poster.jpg" src="demo.mp4"
+         aria-label="Demonstration of AmbiPlayer on four monitors"></video>
+</figure>
+<p class="credit small">Screen capture of a four-monitor desk. Film: <em>Big Buck Bunny</em>, © Blender Foundation,
+  <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>.</p>
+
+<section>
+  <h2>What it does</h2>
+  <div class="grid">
+    <div class="card"><h3>Multi-monitor ambilight</h3><p>Each other screen is lit from the side facing the film, fading softly into black.</p></div>
+    <div class="card"><h3>Black, or left alone</h3><p>One key switches the other screens between ambilight, plain black and off.</p></div>
+    <div class="card"><h3>Video wall</h3><p>Spread one film over several monitors: keep proportions, perfect fit or panorama.</p></div>
+    <div class="card"><h3>Black bars</h3><p>Bars baked into a film are kept out of the ambilight, and can be cut off when spreading it.</p></div>
+    <div class="card"><h3>Your real desk</h3><p>Drag the monitors to where they physically stand, independently of the Windows settings.</p></div>
+    <div class="card"><h3>Plays what VLC plays</h3><p>MKV, MP4, AVI, WebM and more, with audio tracks and subtitles. English and German.</p></div>
+  </div>
+</section>
+
+<section id="start">
+  <h2>Get started</h2>
+  <ol>
+    <li>Install <a href="https://www.videolan.org/">VLC media player</a> 3.x, <strong>64-bit</strong>, if you do not have it.</li>
+    <li>Download the <code>windows-x64.zip</code> from the <a href="https://github.com/giacomo/ambiplayer/releases/latest">latest release</a> and unzip it anywhere.</li>
+    <li>Start <code>AmbiPlayer.exe</code>. It is not code-signed, so Windows SmartScreen may warn you: choose <strong>More info</strong>, then <strong>Run anyway</strong>.</li>
+    <li>Open a video, then press <kbd>F</kbd> for fullscreen.</li>
+  </ol>
+  <ul class="keys">
+    <li><kbd>F</kbd> fullscreen</li>
+    <li><kbd>Space</kbd> pause</li>
+    <li><kbd>A</kbd> ambilight / black / off</li>
+    <li><kbd>S</kbd> spread the film</li>
+    <li><kbd>E</kbd> settings</li>
+  </ul>
+</section>
+
+<section>
+  <h2>An early release</h2>
+  <p>AmbiPlayer is young and has so far been developed on one four-monitor setup. It needs a graphics card with DirectX 12,
+  and macOS and Linux are not supported. If something looks wrong on your screens,
+  <a href="https://github.com/giacomo/ambiplayer/issues">open an issue</a>. Pull requests are welcome.</p>
+</section>
+
+<footer class="small">
+  © 2026 Giacomo Barbalinardo · <a href="https://github.com/giacomo/ambiplayer/blob/main/LICENSE">GPL-3.0-or-later</a>,
+  without any warranty · <a href="https://github.com/giacomo/ambiplayer">Source on GitHub</a>
+</footer>
+</div>
+<script>
+// A little ambilight for the page itself: the video's colours, blurred, behind it.
+const video = document.querySelector('video');
+const context = document.querySelector('canvas').getContext('2d');
+// Only the main screen inside the frame: the desk around it is dark.
+const paint = source => context.drawImage(source, 357, 200, 569, 314, 0, 0, 32, 18);
+const poster = new Image();
+poster.onload = () => { if (video.paused) paint(poster); };
+poster.src = video.poster;
+const follow = () => {
+  if (video.paused || video.ended) return;
+  paint(video);
+  requestAnimationFrame(follow);
+};
+video.addEventListener('play', follow);
+video.addEventListener('seeked', () => paint(video));
+if (!matchMedia('(prefers-reduced-motion: reduce)').matches) video.play().catch(() => {});
+</script>
+</body>
+</html>

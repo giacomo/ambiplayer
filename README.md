@@ -20,7 +20,8 @@ rendered on the monitors you already own. Or spread the film itself across sever
 
 [![Download for Windows](https://img.shields.io/badge/Download%20for-Windows-0078D6?style=for-the-badge)](https://github.com/giacomo/ambiplayer/releases/latest)
 
-Ready to run, no build needed. See [Getting started](#getting-started).
+Ready to run, no build needed. See [Getting started](#getting-started), or watch the longer video on
+the [website](https://giacomo.github.io/ambiplayer/).
 
 ## Features
 
