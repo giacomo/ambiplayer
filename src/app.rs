@@ -148,6 +148,8 @@ pub struct App {
     /// Zählt die Starts, damit Überholtes verworfen wird.
     started: u64,
     preparing: bool,
+    /// Mit der Stopptaste angehalten.
+    stopped: bool,
     logos: Logos,
     guide: Option<Guide>,
     /// Adresse des Programmführers und wann er wieder geholt wird.
@@ -243,6 +245,7 @@ impl App {
             location: String::new(),
             started: 0,
             preparing: false,
+            stopped: false,
             logos,
             guide: None,
             guide_from: None,
@@ -416,6 +419,7 @@ impl App {
     /// Startet `location`. Die Beschreibung eines Streams wird vorher angesehen.
     fn start(&mut self) {
         self.started += 1;
+        self.stopped = false;
         let location = self.location.clone();
         let path = location.split(['?', '#']).next().unwrap_or_default();
         if playlist::is_url(&location) && path.to_ascii_lowercase().ends_with(".m3u8") {
@@ -1142,6 +1146,12 @@ impl App {
         let window = main.surface.window.clone();
 
         let input = main.state.take_egui_input(&window);
+        let waiting = self.preparing || self.retry_at.is_some();
+        let done = self.stopped || (self.player.state() == State::Ended && !waiting);
+        let stopped = done.then(|| {
+            let file = std::path::Path::new(&self.location).file_name().unwrap_or_default();
+            self.title.clone().unwrap_or_else(|| file.to_string_lossy().into_owned())
+        });
         let view = ui::View {
             texts,
             player: &self.player,
@@ -1163,6 +1173,7 @@ impl App {
             error: self.error.as_deref(),
             title: title.as_deref(),
             loading: self.loading.is_some(),
+            stopped: stopped.as_deref(),
             has_list: self.playlist.is_some(),
             list_open: self.browser.open,
             info,
@@ -1292,6 +1303,11 @@ impl App {
     fn apply(&mut self, _event_loop: &ActiveEventLoop, action: Action) {
         match action {
             Action::Open => self.pick_file(),
+            // Nach dem Stoppen wird neu geöffnet: Die Senderbeschreibung kann veraltet sein.
+            Action::TogglePause if self.stopped => {
+                let (location, title) = (self.location.clone(), self.title.clone());
+                self.play(&location, title);
+            }
             Action::TogglePause => self.player.toggle_pause(),
             Action::Stop => {
                 self.loading = None;
@@ -1299,6 +1315,7 @@ impl App {
                 self.retry_at = None;
                 self.started += 1;
                 self.preparing = false;
+                self.stopped = !self.location.is_empty();
                 self.player.stop();
                 self.stop_visual();
                 if let Some(gpu) = &mut self.gpu {
@@ -1525,7 +1542,9 @@ impl App {
         }
 
         let level = self.player.volume();
-        if now < self.enforce_volume_until && level >= 0 && level != self.volume {
+        // Auch das Stummschalten geht verloren, solange die Tonausgabe noch nicht steht.
+        let wrong = self.muted || (level >= 0 && level != self.volume);
+        if now < self.enforce_volume_until && wrong {
             self.player.apply_volume(self.volume, self.muted);
         }
 

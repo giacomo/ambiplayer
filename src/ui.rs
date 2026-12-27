@@ -76,6 +76,8 @@ pub struct View<'a> {
     /// Name des Lieds oder Senders, oben eingeblendet.
     pub title: Option<&'a str>,
     pub loading: bool,
+    /// Name des Geladenen, wenn es gestoppt oder zu Ende ist.
+    pub stopped: Option<&'a str>,
     pub has_list: bool,
     pub list_open: bool,
     /// Einblendung zum laufenden Eintrag einer Liste.
@@ -170,7 +172,13 @@ pub fn draw(
         None if !view.has_video && view.player.path().is_none() => {
             Some(RichText::new(format!("{}\n\n{}", view.texts.drop_hint, view.texts.key_hint)))
         }
-        None => None,
+        None => view.stopped.filter(|_| !view.has_video).map(|name| {
+            let list = if view.has_list { " · L" } else { "" };
+            RichText::new(format!(
+                "{name}\n\n{}\n{}{list}",
+                view.texts.play_again, view.texts.load_new
+            ))
+        }),
     };
     if let Some(text) = message {
         ui.centered_and_justified(|ui| ui.label(text.size(18.0)));
