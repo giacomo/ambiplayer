@@ -1,6 +1,6 @@
 """Publishes a new version: raises the version number, tests, builds, tags and releases.
 
-Usage: release patch|minor|major [--dry-run]
+Usage: release patch|minor|major|x.y.z [--dry-run]
 
 A dry run does everything locally and then puts the version number back. Nothing is committed,
 pushed or published.
@@ -19,6 +19,13 @@ MANIFEST = ROOT / "Cargo.toml"
 LOCK = ROOT / "Cargo.lock"
 BRANCH = "main"
 VERSION_LINE = re.compile(r'^version = "(\d+)\.(\d+)\.(\d+)"$', re.MULTILINE)
+EXACT_VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+
+
+def version_part(text):
+    if text in ("patch", "minor", "major") or EXACT_VERSION.fullmatch(text):
+        return text
+    raise argparse.ArgumentTypeError("expected patch, minor, major or a version like 1.2.3")
 
 
 def run(*command):
@@ -35,6 +42,11 @@ def next_version(manifest, part):
     if not found:
         raise SystemExit("No version line found in Cargo.toml")
     major, minor, patch = map(int, found.groups())
+    if exact := EXACT_VERSION.fullmatch(part):
+        wanted = tuple(map(int, exact.groups()))
+        if wanted <= (major, minor, patch):
+            raise SystemExit(f"{part} is not newer than {major}.{minor}.{patch}")
+        return ".".join(map(str, wanted))
     if part == "major":
         return f"{major + 1}.0.0"
     if part == "minor":
@@ -89,7 +101,7 @@ SHA-256 of the zip: `{digest}`
 
 def main():
     parser = argparse.ArgumentParser(prog="release", description="Publish a new version.")
-    parser.add_argument("part", choices=["patch", "minor", "major"])
+    parser.add_argument("part", type=version_part, help="patch, minor, major or x.y.z")
     parser.add_argument("--dry-run", action="store_true", help="build only, publish nothing")
     args = parser.parse_args()
 
