@@ -17,8 +17,12 @@ use winit::window::{Fullscreen, Icon, Theme, Window, WindowId, WindowLevel};
 
 use crate::ambient::{Crop, LightMap, Rect, panorama_warp, perfect_picture, span_picture};
 use crate::gpu::{AmbientSlot, AmbientUniform, Gpu, Surface, begin_black_pass};
+use crate::guide::{self, Guide};
 use crate::i18n::Texts;
 use crate::layout::{self, Fit, Found, Monitor, Others, Settings};
+use crate::logos::Logos;
+use crate::playlist::{self, Content, Playlist};
+use crate::playlist_ui::{self, Browser};
 use crate::settings_ui::{self, Canvas, SettingsView};
 use crate::ui::{self, Action};
 use crate::visualizer::{self, Visualizer};
@@ -28,10 +32,26 @@ const HIDE_AFTER: Duration = Duration::from_secs(5);
 /// Erst sind die Nebenbildschirme schwarz, dann blendet das Licht ein.
 const BLACK_PHASE: f32 = 0.35;
 const FADE_PHASE: f32 = 1.2;
+/// So lange steht nach dem Umschalten der Name im Bild.
+const TITLE_FOR: Duration = Duration::from_secs(6);
+/// Ein älterer Programmführer wird neu geholt.
+const GUIDE_AGE: Duration = Duration::from_secs(3 * 3600);
+/// So oft wird nach seinem Alter gesehen.
+const GUIDE_CHECK: Duration = Duration::from_secs(1800);
+/// Pause, bevor eine Adresse noch einmal versucht wird.
+const RETRY_AFTER: Duration = Duration::from_millis(1500);
+const RETRIES: u32 = 3;
 
 pub enum UserEvent {
     Frame,
     Picked(Option<PathBuf>),
+    /// Eine Liste ist gelesen: ihr Ort und was darin steht.
+    Loaded(String, Result<Content, String>),
+    /// Der Programmführer von dieser Adresse.
+    Guide(String, Result<Guide, String>),
+    Logo(String, Option<egui::ColorImage>),
+    /// Was VLC für den Start mit dieser Nummer abspielen soll.
+    Prepared(u64, String),
 }
 
 #[derive(Default)]
@@ -108,6 +128,30 @@ pub struct App {
     visual_time: Instant,
     /// Von dieser Datei kam schon ein Videobild.
     video_seen: bool,
+    playlist: Option<Playlist>,
+    browser: Browser,
+    /// Inhalt des Adressfelds, solange es offen ist.
+    address: Option<String>,
+    focus_address: bool,
+    /// Die Liste, auf die gerade gewartet wird.
+    loading: Option<String>,
+    /// Name aus der Liste oder Adresse; bei einfachen Dateien leer.
+    title: Option<String>,
+    title_until: Option<Instant>,
+    /// Längste gemeldete Dauer des laufenden Stücks.
+    length: i64,
+    /// Neue Versuche, eine Adresse zu öffnen.
+    retries: u32,
+    retry_at: Option<Instant>,
+    /// Was zuletzt geöffnet wurde.
+    location: String,
+    /// Zählt die Starts, damit Überholtes verworfen wird.
+    started: u64,
+    preparing: bool,
+    logos: Logos,
+    guide: Option<Guide>,
+    /// Adresse des Programmführers und wann er wieder geholt wird.
+    guide_from: Option<(String, Instant)>,
     settings: Settings,
     monitors: Vec<Monitor>,
     settings_open: bool,
@@ -149,6 +193,11 @@ pub struct App {
     next_tick: Instant,
 }
 
+fn show(programme: &guide::Programme, now: i64, offset: i64) -> ui::Show<'_> {
+    let (from, to) = (guide::clock(programme.start, offset), guide::clock(programme.stop, offset));
+    ui::Show { time: format!("{from}–{to}"), title: &programme.title, progress: programme.progress(now) }
+}
+
 fn monitor_rect(m: &MonitorHandle) -> Rect {
     let (p, s) = (m.position(), m.size());
     Rect { x: p.x as f32, y: p.y as f32, w: s.width as f32, h: s.height as f32 }
@@ -163,6 +212,10 @@ impl App {
     ) -> Self {
         let now = Instant::now();
         let muted = options.muted;
+        let pictures = proxy.clone();
+        let logos = Logos::new(move |location, picture| {
+            let _ = pictures.send_event(UserEvent::Logo(location, picture));
+        });
         Self {
             proxy,
             options,
@@ -177,6 +230,22 @@ impl App {
             visual_still: None,
             visual_time: now,
             video_seen: false,
+            playlist: None,
+            browser: Browser::default(),
+            address: None,
+            focus_address: false,
+            loading: None,
+            title: None,
+            title_until: None,
+            length: 0,
+            retries: 0,
+            retry_at: None,
+            location: String::new(),
+            started: 0,
+            preparing: false,
+            logos,
+            guide: None,
+            guide_from: None,
             settings,
             monitors: Vec::new(),
             settings_open: false,
@@ -229,25 +298,199 @@ impl App {
         }
     }
 
+    /// Datei, Liste oder Adresse öffnen.
     fn open(&mut self, path: PathBuf) {
+        let text = path.to_string_lossy().into_owned();
+        if playlist::is_url(&text) || playlist::is_list_file(&path) {
+            self.load(text);
+        } else {
+            self.playlist = None;
+            self.browser = Browser::default();
+            self.loading = None;
+            self.play(&text, None);
+        }
+    }
+
+    /// Liest eine Liste im Hintergrund.
+    fn load(&mut self, location: String) {
+        self.error = None;
+        self.loading = Some(location.clone());
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let content = playlist::load(&location);
+            let _ = proxy.send_event(UserEvent::Loaded(location, content));
+        });
+        self.redraw_main();
+    }
+
+    fn loaded(&mut self, location: String, content: Result<Content, String>) {
+        // Inzwischen wurde etwas anderes geöffnet.
+        if self.loading.as_ref() != Some(&location) {
+            return;
+        }
+        self.loading = None;
+        let t = self.texts();
+        if playlist::is_url(&location) && content.is_ok() {
+            self.settings.address = location.clone();
+            self.settings.save();
+        }
+        match content {
+            Err(e) => self.error = Some(format!("{}: {e}", t.cannot_load)),
+            Ok(Content::Stream) => {
+                self.playlist = None;
+                self.browser = Browser::default();
+                let path = location.split(['?', '#']).next().unwrap_or(&location);
+                let name = path.trim_end_matches('/').rsplit(['/', '\\']).next();
+                let name = name.unwrap_or(&location).to_owned();
+                self.play(&location, Some(name));
+            }
+            Ok(Content::List { entries, .. }) if entries.is_empty() => {
+                self.error = Some(t.empty_list.into());
+            }
+            Ok(Content::List { entries, guide }) => {
+                self.guide = None;
+                self.guide_from = guide.map(|address| (address, Instant::now()));
+                let mut list = Playlist::new(entries);
+                // Wie beim Fernseher geht es mit dem zuletzt gesehenen Sender weiter.
+                let last = list.entries.iter().position(|e| e.title == self.settings.channel);
+                list.current = last.unwrap_or(0);
+                let first = list.current;
+                self.browser = Browser::default();
+                if list.entries.len() > 1 {
+                    self.browser.show(&list);
+                }
+                self.playlist = Some(list);
+                self.play_entry(first);
+            }
+        }
+        self.redraw_main();
+    }
+
+    /// Holt den Programmführer im Hintergrund; ein gespeicherter Stand steht sofort bereit.
+    fn load_guide(&mut self) {
+        let Some((address, due)) = &mut self.guide_from else { return };
+        *due = Instant::now() + GUIDE_CHECK;
+        let (address, proxy) = (address.clone(), self.proxy.clone());
+        std::thread::spawn(move || {
+            let send = |guide| proxy.send_event(UserEvent::Guide(address.clone(), guide));
+            if let Some((saved, age)) = guide::cached(&address) {
+                let _ = send(Ok(saved));
+                if age < GUIDE_AGE {
+                    return;
+                }
+            }
+            let _ = send(guide::load(&address));
+        });
+    }
+
+    fn play_entry(&mut self, index: usize) {
+        let Some(list) = &mut self.playlist else { return };
+        let Some(entry) = list.entries.get(index) else { return };
+        list.current = index;
+        let (location, title) = (entry.location.clone(), entry.title.clone());
+        self.settings.channel = title.clone();
+        self.settings.save();
+        self.loading = None;
+        self.play(&location, Some(title));
+    }
+
+    fn play(&mut self, location: &str, title: Option<String>) {
         self.error = None;
         self.video_seen = false;
+        self.length = 0;
+        self.retries = 0;
+        self.retry_at = None;
         self.stop_visual();
-        match self.player.open(&path, self.texts()) {
+        self.location = location.to_owned();
+        if let Some(w) = self.window() {
+            let file = std::path::Path::new(location).file_name();
+            let file = file.unwrap_or_default().to_string_lossy();
+            let name = title.as_deref().map_or(file, Into::into);
+            w.set_title(&format!("{name} – AmbiPlayer"));
+        }
+        self.title_until = title.is_some().then(|| Instant::now() + TITLE_FOR);
+        self.title = title;
+        self.start();
+    }
+
+    /// Startet `location`. Die Beschreibung eines Streams wird vorher angesehen.
+    fn start(&mut self) {
+        self.started += 1;
+        let location = self.location.clone();
+        let path = location.split(['?', '#']).next().unwrap_or_default();
+        if playlist::is_url(&location) && path.to_ascii_lowercase().ends_with(".m3u8") {
+            self.preparing = true;
+            self.player.stop();
+            self.clear_picture();
+            let (started, proxy) = (self.started, self.proxy.clone());
+            let height = self.monitors.iter().map(|m| m.real.h as u32).max().unwrap_or(1080);
+            std::thread::spawn(move || {
+                let source = playlist::prepare(&location, height);
+                let _ = proxy.send_event(UserEvent::Prepared(started, source));
+            });
+            self.redraw_main();
+        } else {
+            self.hand_over(&location);
+        }
+    }
+
+    /// Gibt Datei oder Adresse an VLC.
+    fn hand_over(&mut self, source: &str) {
+        self.preparing = false;
+        let texts = self.texts();
+        let result = if playlist::is_url(source) {
+            self.player.open_url(source, texts)
+        } else {
+            self.player.open(source.as_ref(), texts)
+        };
+        match result {
             Ok(()) => {
-                if let Some(gpu) = &mut self.gpu {
-                    gpu.clear_video();
-                }
-                self.light.clear();
-                self.light_moving = true;
-                if let Some(w) = self.window() {
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    w.set_title(&format!("{name} – AmbiPlayer"));
-                }
+                self.clear_picture();
+                // Auch beim Umschalten soll der neue Stand erkannt werden.
+                self.last_state = State::Idle;
             }
             Err(e) => self.error = Some(e),
         }
         self.redraw_main();
+    }
+
+    fn clear_picture(&mut self) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.clear_video();
+        }
+        self.light.clear();
+        self.light_moving = true;
+    }
+
+    /// Reagiert auf das Ende eines Stücks und auf Fehler.
+    fn ended(&mut self, state: State) {
+        if !matches!(state, State::Ended | State::Error) {
+            return;
+        }
+        let location = self.location.clone();
+        let remote = playlist::is_url(&location);
+        // Ohne Bild und Ton endet auch eine Adresse, die nichts liefert.
+        if state == State::Error || (!self.video_seen && !self.visual_on) {
+            // Server haben gelegentlich Aussetzer, deshalb nach kurzer Pause noch einmal.
+            if remote && !self.video_seen && self.retries < RETRIES {
+                self.retries += 1;
+                self.retry_at = Some(Instant::now() + RETRY_AFTER);
+            } else {
+                self.error = Some(self.texts().cannot_play.into());
+            }
+            return;
+        }
+        // Livestreams laufen nicht zu Ende; dort wird nicht von selbst umgeschaltet.
+        let stream = location.split(['?', '#']).next().is_some_and(|p| {
+            let p = p.to_ascii_lowercase();
+            remote && (p.ends_with(".m3u8") || p.ends_with(".ts"))
+        });
+        if stream || self.length == 0 {
+            return;
+        }
+        if let Some(list) = self.playlist.as_ref().filter(|l| l.current + 1 < l.entries.len()) {
+            self.play_entry(list.current + 1);
+        }
     }
 
     fn pick_file(&mut self) {
@@ -262,6 +505,7 @@ impl App {
                 "mpeg", "ogv", "3gp", "vob",
             ];
             media.extend(visualizer::audio_extensions());
+            media.extend(["m3u", "m3u8"]);
             let file = rfd::FileDialog::new()
                 .set_title(t.open_video)
                 .add_filter(t.videos, &media)
@@ -827,6 +1071,9 @@ impl App {
         if self.settings_open || !self.fullscreen || self.player.path().is_none() || self.error.is_some() {
             return true;
         }
+        if self.browser.open || self.address.is_some() || self.loading.is_some() {
+            return true;
+        }
         let over_bar = self.window().is_some_and(|w| {
             self.cursor_window == Some(w.id())
                 && self.bar_height > 0.0
@@ -859,10 +1106,33 @@ impl App {
         let show_controls = self.controls_visible();
         let video_monitor = self.video_monitor();
         let texts = self.texts();
-        let title = self
-            .visual_on
-            .then(|| self.player.path()?.file_stem()?.to_str().map(str::to_owned))
-            .flatten();
+        let announce = self.title_until.is_some()
+            || self.retry_at.is_some()
+            || self.preparing
+            || self.player.state() == State::Loading;
+        // Einträge einer Liste bekommen die ausführliche Karte.
+        let entry = self.playlist.as_ref().and_then(|l| l.entries.get(l.current));
+        let info = entry.filter(|_| announce && !self.browser.open).map(|entry| {
+            let (time, offset) = (guide::now(), crate::platform::utc_offset());
+            let (current, next) = self
+                .guide
+                .as_ref()
+                .map_or((None, None), |g| g.at(&entry.id, &entry.title, time));
+            ui::Info {
+                name: &entry.title,
+                group: &entry.group,
+                logo: self.logos.get(&entry.logo),
+                now: current.map(|p| show(p, time, offset)),
+                next: next.map(|p| show(p, time, offset)),
+            }
+        });
+        let title = match &self.title {
+            Some(title) => (info.is_none() && (self.visual_on || announce)).then(|| title.clone()),
+            None => self
+                .visual_on
+                .then(|| self.player.path()?.file_stem()?.to_str().map(str::to_owned))
+                .flatten(),
+        };
         let wall = self.span().and_then(|span| {
             let monitor = self.monitors.get(video_monitor?)?;
             Some(self.wall_uniform(monitor, &span))
@@ -892,6 +1162,10 @@ impl App {
             zoom: self.settings.zoom,
             error: self.error.as_deref(),
             title: title.as_deref(),
+            loading: self.loading.is_some(),
+            has_list: self.playlist.is_some(),
+            list_open: self.browser.open,
+            info,
         };
         let settings_view = self.settings_open.then(|| SettingsView {
             language: self.settings.language,
@@ -905,13 +1179,32 @@ impl App {
             reach: self.settings.reach,
         });
         let canvas = &mut self.canvas;
+        let (list, browser) = (self.playlist.as_ref(), &mut self.browser);
+        let (address, focus_address) = (&mut self.address, &mut self.focus_address);
+        let (logos, programmes) = (&mut self.logos, self.guide.as_ref());
         let mut actions = Vec::new();
         let mut bar_points = 0.0;
         let mut output = main.egui.run_ui(input, |ui| {
             actions.clear();
             match &settings_view {
                 Some(settings) => settings_ui::draw(ui, settings, canvas, &mut actions),
-                None => bar_points = ui::draw(ui, &view, &mut actions),
+                None => {
+                    let side = |ui: &mut egui::Ui, actions: &mut Vec<Action>| {
+                        if let Some(list) = list.filter(|_| browser.open) {
+                            let extras = playlist_ui::Extras {
+                                logos: &mut *logos,
+                                guide: programmes,
+                                now: guide::now(),
+                                offset: crate::platform::utc_offset(),
+                            };
+                            playlist_ui::panel(ui, texts, list, browser, extras, actions);
+                        }
+                    };
+                    bar_points = ui::draw(ui, &view, &mut actions, side);
+                    if let Some(address) = address {
+                        playlist_ui::address(ui, texts, address, focus_address, &mut actions);
+                    }
+                }
             }
         });
         main.state.handle_platform_output(&window, std::mem::take(&mut output.platform_output));
@@ -1001,6 +1294,11 @@ impl App {
             Action::Open => self.pick_file(),
             Action::TogglePause => self.player.toggle_pause(),
             Action::Stop => {
+                self.loading = None;
+                self.title_until = None;
+                self.retry_at = None;
+                self.started += 1;
+                self.preparing = false;
                 self.player.stop();
                 self.stop_visual();
                 if let Some(gpu) = &mut self.gpu {
@@ -1066,18 +1364,101 @@ impl App {
             Action::DropMonitor(i, threshold) => self.drop_monitor(i, threshold),
             Action::AudioTrack(id) => self.player.set_audio_track(id),
             Action::SubtitleTrack(id) => self.player.set_subtitle_track(id),
+            Action::OpenAddress => {
+                self.address = Some(self.settings.address.clone());
+                self.focus_address = true;
+                self.browser.open = false;
+                // Sonst tippt man ins Leere.
+                if let Some(w) = self.window() {
+                    w.focus_window();
+                }
+            }
+            Action::SubmitAddress => {
+                let text = self.address.take().unwrap_or_default();
+                let text = text.trim().trim_matches('"');
+                if !text.is_empty() {
+                    self.open(text.into());
+                }
+            }
+            Action::CloseAddress => self.address = None,
+            Action::ToggleList => {
+                if let Some(list) = &self.playlist {
+                    if self.browser.open {
+                        self.browser.open = false;
+                    } else {
+                        self.browser.show(list);
+                    }
+                }
+            }
+            Action::PlayEntry(index) => {
+                self.browser.open = false;
+                self.play_entry(index);
+            }
+            Action::Info => {
+                self.title_until = match self.title_until {
+                    Some(_) => None,
+                    None => Some(Instant::now() + TITLE_FOR),
+                };
+            }
+            Action::Step(delta) => {
+                if let Some(index) = self.playlist.as_ref().map(|l| l.neighbour(delta)) {
+                    self.play_entry(index);
+                }
+            }
         }
         self.next_tick = Instant::now();
         self.redraw_main();
     }
 
+    /// Wird gerade in ein Textfeld getippt?
+    fn typing(&self) -> bool {
+        self.main.as_ref().is_some_and(|m| m.egui.text_edit_focused())
+    }
+
     fn key(&mut self, event_loop: &ActiveEventLoop, key: &Key, repeat: bool) {
+        if self.address.is_some() {
+            if matches!(key, Key::Named(NamedKey::Escape)) {
+                self.apply(event_loop, Action::CloseAddress);
+            }
+            return;
+        }
+        if let Some(list) = self.playlist.as_ref().filter(|_| self.browser.open) {
+            let step = match key {
+                Key::Named(NamedKey::ArrowUp) => Some(-1),
+                Key::Named(NamedKey::ArrowDown) => Some(1),
+                _ => None,
+            };
+            if let Some(step) = step {
+                self.browser.move_selection(list, step);
+                self.redraw_main();
+                return;
+            }
+            match key {
+                Key::Named(NamedKey::Escape) => return self.apply(event_loop, Action::ToggleList),
+                Key::Named(NamedKey::Enter) => {
+                    if let Some(index) = self.browser.chosen(list) {
+                        self.apply(event_loop, Action::PlayEntry(index));
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        // Buchstaben, Leertaste und Pfeile gehören dann dem Textfeld.
+        if self.typing() && !matches!(key, Key::Named(NamedKey::PageUp | NamedKey::PageDown)) {
+            return;
+        }
+        let listed = self.playlist.is_some();
         let action = match key {
             Key::Named(NamedKey::Space) if !repeat => Action::TogglePause,
             Key::Named(NamedKey::Escape) if self.settings_open => Action::CloseSettings,
             Key::Named(NamedKey::Escape) if self.fullscreen => Action::ToggleFullscreen,
             Key::Named(NamedKey::ArrowLeft) => Action::Seek(self.player.time_ms() - 5_000),
             Key::Named(NamedKey::ArrowRight) => Action::Seek(self.player.time_ms() + 5_000),
+            // Mit einer Liste wird wie beim Fernseher umgeschaltet.
+            Key::Named(NamedKey::PageDown | NamedKey::MediaTrackNext) if listed => Action::Step(1),
+            Key::Named(NamedKey::PageUp | NamedKey::MediaTrackPrevious) if listed => Action::Step(-1),
+            Key::Named(NamedKey::MediaPlayPause) if !repeat => Action::TogglePause,
             Key::Named(NamedKey::PageDown) => Action::Seek(self.player.time_ms() - 60_000),
             Key::Named(NamedKey::PageUp) => Action::Seek(self.player.time_ms() + 60_000),
             Key::Named(NamedKey::ArrowUp) => Action::Volume(self.volume + 5),
@@ -1089,6 +1470,9 @@ impl App {
                 "s" if !self.settings_open => Action::ToggleSpan,
                 "m" => Action::ToggleMute,
                 "o" => Action::Open,
+                "u" if !self.settings_open => Action::OpenAddress,
+                "l" if !self.settings_open => Action::ToggleList,
+                "i" if !self.settings_open => Action::Info,
                 "e" if self.settings_open => Action::CloseSettings,
                 "e" => Action::OpenSettings,
                 _ => return,
@@ -1123,10 +1507,20 @@ impl App {
                 self.player.apply_volume(self.volume, self.muted);
                 self.enforce_volume_until = now + Duration::from_secs(2);
             }
-            if state == State::Error {
-                self.error = Some(self.texts().cannot_play.into());
-            }
             crate::platform::keep_awake(state == State::Playing);
+            self.ended(state);
+            self.redraw_main();
+        }
+        self.length = self.length.max(self.player.length_ms());
+        if self.guide_from.as_ref().is_some_and(|(_, due)| now >= *due) {
+            self.load_guide();
+        }
+        if self.retry_at.is_some_and(|t| now >= t) {
+            self.retry_at = None;
+            self.start();
+        }
+        if self.title_until.is_some_and(|t| now >= t) {
+            self.title_until = None;
             self.redraw_main();
         }
 
@@ -1183,7 +1577,7 @@ impl ApplicationHandler<UserEvent> for App {
             .with_theme(Some(Theme::Dark))
             .with_window_icon(app_icon(32))
             .with_taskbar_icon(app_icon(256))
-            .with_inner_size(LogicalSize::new(1100.0, 660.0));
+            .with_inner_size(LogicalSize::new(1280.0, 740.0));
         let result = event_loop
             .create_window(attributes)
             .map_err(|e| e.to_string())
@@ -1256,6 +1650,28 @@ impl ApplicationHandler<UserEvent> for App {
                     self.redraw_overlays();
                 }
             }
+            UserEvent::Loaded(location, content) => self.loaded(location, content),
+            UserEvent::Prepared(started, source) => {
+                if started == self.started {
+                    self.hand_over(&source);
+                }
+            }
+            UserEvent::Guide(address, guide) => {
+                if self.guide_from.as_ref().is_some_and(|(wanted, _)| *wanted == address) {
+                    // Schlägt ein späteres Holen fehl, bleibt der alte Stand.
+                    match guide {
+                        Ok(guide) => self.guide = Some(guide),
+                        Err(e) => eprintln!("programme guide: {e}"),
+                    }
+                    self.redraw_main();
+                }
+            }
+            UserEvent::Logo(location, picture) => {
+                if let Some(main) = &self.main {
+                    self.logos.arrived(&main.egui, location, picture);
+                    self.redraw_main();
+                }
+            }
             UserEvent::Picked(file) => {
                 self.dialog_open = false;
                 self.suspended = false;
@@ -1274,7 +1690,9 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
 
-        if is_main && !matches!(event, WindowEvent::KeyboardInput { .. }) {
+        // Tasten bekommt egui nur, wenn es ein Textfeld zu füllen gibt.
+        let for_text = self.browser.open || self.address.is_some();
+        if is_main && (for_text || !matches!(event, WindowEvent::KeyboardInput { .. })) {
             if let Some(main) = &mut self.main {
                 let response = main.state.on_window_event(&main.surface.window, &event);
                 if response.repaint && !matches!(event, WindowEvent::RedrawRequested) {
@@ -1359,7 +1777,8 @@ impl ApplicationHandler<UserEvent> for App {
                         self.cursor.1 < (w.inner_size().height as f32 - bar) as f64
                     });
                 let popup = self.main.as_ref().is_some_and(|m| egui::Popup::is_any_open(&m.egui));
-                if on_video && !popup && !self.settings_open {
+                let covered = self.browser.open || self.address.is_some();
+                if on_video && !popup && !covered && !self.settings_open {
                     if self.last_click.elapsed() < Duration::from_millis(400) {
                         self.last_click = Instant::now() - Duration::from_secs(5);
                         self.set_fullscreen(!self.fullscreen);

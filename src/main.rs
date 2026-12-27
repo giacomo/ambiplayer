@@ -1,15 +1,20 @@
 //! AmbiPlayer: kleiner Videoplayer mit Ambilight auf den übrigen Bildschirmen.
 //!
-//! Aufruf: ambiplayer.exe [Datei] [--fullscreen] [--mute] [--settings]
+//! Aufruf: ambiplayer.exe [Datei oder Adresse] [--fullscreen] [--mute] [--settings]
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ambient;
 mod app;
+mod cache;
 mod gpu;
+mod guide;
 mod i18n;
 mod layout;
+mod logos;
 mod platform;
+mod playlist;
+mod playlist_ui;
 mod settings_ui;
 mod ui;
 mod visualizer;

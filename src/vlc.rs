@@ -75,6 +75,7 @@ api! {
     libvlc_new: fn(c_int, *const *const c_char) -> Handle;
     libvlc_release: fn(Handle);
     libvlc_media_new_path: fn(Handle, *const c_char) -> Handle;
+    libvlc_media_new_location: fn(Handle, *const c_char) -> Handle;
     libvlc_media_release: fn(Handle);
     libvlc_media_tracks_get: fn(Handle, *mut *mut *mut MediaTrack) -> c_uint;
     libvlc_media_tracks_release: fn(*mut *mut MediaTrack, c_uint);
@@ -356,8 +357,19 @@ impl Player {
         let c_path = CString::new(text).map_err(|e| e.to_string())?;
 
         self.stop();
+        let media = unsafe { (self.api.libvlc_media_new_path)(self.instance, c_path.as_ptr()) };
+        self.start(media, absolute, texts)
+    }
+
+    pub fn open_url(&mut self, url: &str, texts: &Texts) -> Result<(), String> {
+        let c_url = CString::new(url).map_err(|e| e.to_string())?;
+        self.stop();
+        let media = unsafe { (self.api.libvlc_media_new_location)(self.instance, c_url.as_ptr()) };
+        self.start(media, url.into(), texts)
+    }
+
+    fn start(&mut self, media: Handle, source: PathBuf, texts: &Texts) -> Result<(), String> {
         unsafe {
-            let media = (self.api.libvlc_media_new_path)(self.instance, c_path.as_ptr());
             if media.is_null() {
                 return Err(texts.cannot_open.into());
             }
@@ -365,7 +377,7 @@ impl Player {
             self.media = media;
             *self.shared.media.lock().unwrap() = media as usize;
             (self.api.libvlc_media_player_set_media)(self.player, media);
-            self.path = Some(absolute);
+            self.path = Some(source);
             if (self.api.libvlc_media_player_play)(self.player) != 0 {
                 return Err(texts.cannot_start.into());
             }

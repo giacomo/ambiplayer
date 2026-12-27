@@ -111,6 +111,10 @@ pub struct Settings {
     pub cinema: bool,
     /// Wie hell diese Balken sind, 0 bis 1; bei 1 so hell wie der anschließende Bildschirm.
     pub cinema_level: f32,
+    /// Zuletzt geöffnete Adresse.
+    pub address: String,
+    /// Zuletzt gewählter Eintrag einer Liste.
+    pub channel: String,
     /// 0 = ganzes Bild sichtbar, 1 = alle Bildschirme gefüllt.
     pub zoom: f32,
     /// Gespeicherte Positionen je Hardware-Kennung.
@@ -130,6 +134,8 @@ impl Default for Settings {
             crop_bars: false,
             cinema: false,
             cinema_level: 0.5,
+            address: String::new(),
+            channel: String::new(),
             zoom: 1.0,
             positions: BTreeMap::new(),
         }
@@ -182,6 +188,8 @@ impl Settings {
                 "span_on" => s.span_on = value.trim() == "1",
                 "crop_bars" => s.crop_bars = value.trim() == "1",
                 "cinema" => s.cinema = value.trim() == "1",
+                "address" => s.address = value.trim().to_owned(),
+                "channel" => s.channel = value.to_owned(),
                 "cinema_level" => s.cinema_level = number.unwrap_or(s.cinema_level).clamp(0.0, 1.0),
                 "fit" => s.fit = Fit::from_code(value.trim()).unwrap_or_default(),
                 // Written by the version that only had this one mode besides the default.
@@ -221,6 +229,11 @@ impl Settings {
             self.cinema_level,
             self.zoom
         );
+        for (key, value) in [("address", &self.address), ("channel", &self.channel)] {
+            if !value.is_empty() {
+                out.push_str(&format!("{key}={value}\n"));
+            }
+        }
         for id in &self.span {
             out += &format!("span={id}\n");
         }
@@ -374,6 +387,8 @@ mod tests {
             cinema: true,
             cinema_level: 0.25,
             zoom: 0.5,
+            address: "http://host/list.m3u?a=1&b=2".into(),
+            channel: "Das Erste HD".into(),
             ..Settings::default()
         };
         s.span.insert(r"\\?\DISPLAY#XYZ#2".into());
@@ -384,6 +399,7 @@ mod tests {
         assert_eq!((back.span_on, back.zoom, back.span), (true, 0.5, s.span));
         assert_eq!((back.fit, back.crop_bars, back.cinema), (Fit::Panorama, true, true));
         assert_eq!(back.cinema_level, 0.25);
+        assert_eq!((back.address, back.channel), (s.address, s.channel));
         assert_eq!(back.language, Language::German);
     }
 

@@ -42,6 +42,15 @@ pub enum Action {
     Reach(f32),
     AudioTrack(i32),
     SubtitleTrack(i32),
+    OpenAddress,
+    SubmitAddress,
+    CloseAddress,
+    ToggleList,
+    PlayEntry(usize),
+    /// Um so viele Einträge in der Liste weiter.
+    Step(isize),
+    /// Sender und Programm einblenden.
+    Info,
 }
 
 pub struct View<'a> {
@@ -64,8 +73,65 @@ pub struct View<'a> {
     pub crop_bars: bool,
     pub zoom: f32,
     pub error: Option<&'a str>,
-    /// Name des Lieds, solange der Visualizer läuft.
+    /// Name des Lieds oder Senders, oben eingeblendet.
     pub title: Option<&'a str>,
+    pub loading: bool,
+    pub has_list: bool,
+    pub list_open: bool,
+    /// Einblendung zum laufenden Eintrag einer Liste.
+    pub info: Option<Info<'a>>,
+}
+
+pub struct Info<'a> {
+    pub name: &'a str,
+    pub group: &'a str,
+    pub logo: Option<egui::TextureHandle>,
+    pub now: Option<Show<'a>>,
+    pub next: Option<Show<'a>>,
+}
+
+pub struct Show<'a> {
+    /// Fertig formatierte Uhrzeit.
+    pub time: String,
+    pub title: &'a str,
+    pub progress: f32,
+}
+
+/// Senderkarte unten links, wie beim Umschalten am Fernseher.
+fn banner(ui: &mut Ui, t: &Texts, info: &Info) {
+    let area = ui.available_rect_before_wrap();
+    let size = vec2((area.width() - 48.0).min(680.0), 112.0);
+    let card = Rect::from_min_size(area.left_bottom() + vec2(24.0, -24.0 - size.y), size);
+    let painter = ui.painter().with_clip_rect(card.intersect(area));
+    painter.rect_filled(card, 12.0, Color32::from_black_alpha(215));
+
+    let logo = Rect::from_min_size(card.min + vec2(16.0, 20.0), vec2(112.0, 72.0));
+    crate::playlist_ui::logo(&painter, logo, info.logo.as_ref());
+
+    let text = painter.with_clip_rect(card.shrink2(vec2(14.0, 0.0)).intersect(area));
+    let left = logo.max.x + 16.0;
+    let write = |content: String, size: f32, color: Color32, y: f32| {
+        let font = egui::FontId::proportional(size);
+        text.text(pos2(left, card.min.y + y), egui::Align2::LEFT_CENTER, content, font, color);
+    };
+    let accent = Color32::from_rgb(255, 165, 60);
+    write(info.name.to_owned(), 23.0, Color32::WHITE, 24.0);
+    match &info.now {
+        Some(show) => {
+            let line = format!("{}  {}  {}", t.on_now, show.time, show.title);
+            write(line, 16.0, Color32::from_gray(225), 54.0);
+            let track = Rect::from_min_max(pos2(left, card.min.y + 70.0), pos2(card.max.x - 16.0, card.min.y + 73.0));
+            painter.rect_filled(track, 1.5, Color32::from_white_alpha(40));
+            let mut done = track;
+            done.set_width(track.width() * show.progress);
+            painter.rect_filled(done, 1.5, accent);
+        }
+        None => write(info.group.to_owned(), 15.0, Color32::from_gray(160), 54.0),
+    }
+    if let Some(show) = &info.next {
+        let line = format!("{}  {}  {}", t.up_next, show.time, show.title);
+        write(line, 14.0, Color32::from_gray(150), 92.0);
+    }
 }
 
 fn clock(ms: i64) -> String {
@@ -78,8 +144,18 @@ fn clock(ms: i64) -> String {
 }
 
 /// Zeichnet die Oberfläche und liefert die Höhe der Leiste in Punkten.
-pub fn draw(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) -> f32 {
+/// `side` kommt zwischen Leiste und Meldungen an den Rand.
+pub fn draw(
+    ui: &mut Ui,
+    view: &View,
+    actions: &mut Vec<Action>,
+    side: impl FnOnce(&mut Ui, &mut Vec<Action>),
+) -> f32 {
     let height = if view.show_controls { controls(ui, view, actions) } else { 0.0 };
+    side(ui, actions);
+    if let Some(info) = &view.info {
+        banner(ui, view.texts, info);
+    }
 
     if let Some(title) = view.title {
         let top = ui.max_rect().center_top() + vec2(0.0, 28.0);
@@ -89,6 +165,7 @@ pub fn draw(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) -> f32 {
     }
 
     let message = match view.error {
+        _ if view.loading => Some(RichText::new(view.texts.loading)),
         Some(e) => Some(RichText::new(e).color(Color32::from_rgb(255, 140, 120))),
         None if !view.has_video && view.player.path().is_none() => {
             Some(RichText::new(format!("{}\n\n{}", view.texts.drop_hint, view.texts.key_hint)))
@@ -120,6 +197,8 @@ enum Icon {
     Stop,
     Speaker,
     Muted,
+    Previous,
+    Next,
 }
 
 /// Knopf mit selbst gezeichnetem Symbol (die eingebaute Schrift hat keine).
@@ -146,6 +225,14 @@ fn icon_button(ui: &mut Ui, icon: Icon) -> Response {
         }
         Icon::Stop => {
             bar(-5.0, 5.0);
+        }
+        Icon::Previous => {
+            bar(-6.0, -4.0);
+            fill(vec![at(5.0, -6.0), at(5.0, 6.0), at(-4.0, 0.0)]);
+        }
+        Icon::Next => {
+            fill(vec![at(-5.0, -6.0), at(4.0, 0.0), at(-5.0, 6.0)]);
+            bar(4.0, 6.0);
         }
         Icon::Speaker | Icon::Muted => {
             painter.rect_filled(Rect::from_min_max(at(-7.0, -2.5), at(-3.0, 2.5)), 0.0, color);
@@ -182,8 +269,21 @@ fn seek_row(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
 
 fn button_row(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
     let t = view.texts;
+    // In schmalen Fenstern rücken Lautstärke und Bildschirmwahl zusammen.
+    let compact = ui.available_width() < 1300.0;
     if ui.button(t.open).clicked() {
         actions.push(Action::Open);
+    }
+    if ui.button(t.address).on_hover_text(t.address_hint).clicked() {
+        actions.push(Action::OpenAddress);
+    }
+    if view.has_list {
+        if ui.selectable_label(view.list_open, t.list).on_hover_text(t.list_hint).clicked() {
+            actions.push(Action::ToggleList);
+        }
+        if icon_button(ui, Icon::Previous).on_hover_text(t.previous).clicked() {
+            actions.push(Action::Step(-1));
+        }
     }
     let playing = matches!(view.player.state(), State::Playing | State::Loading);
     let icon = if playing { Icon::Pause } else { Icon::Play };
@@ -193,6 +293,9 @@ fn button_row(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
     if icon_button(ui, Icon::Stop).on_hover_text(t.stop).clicked() {
         actions.push(Action::Stop);
     }
+    if view.has_list && icon_button(ui, Icon::Next).on_hover_text(t.next).clicked() {
+        actions.push(Action::Step(1));
+    }
 
     ui.separator();
     let icon = if view.muted { Icon::Muted } else { Icon::Speaker };
@@ -200,8 +303,9 @@ fn button_row(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
         actions.push(Action::ToggleMute);
     }
     let mut volume = view.volume;
-    ui.spacing_mut().slider_width = 90.0;
-    if ui.add(Slider::new(&mut volume, 0..=150).suffix(" %")).changed() {
+    ui.spacing_mut().slider_width = if compact { 70.0 } else { 90.0 };
+    let slider = Slider::new(&mut volume, 0..=150).suffix(" %").show_value(!compact);
+    if ui.add(slider).on_hover_text(format!("{volume} %")).changed() {
         actions.push(Action::Volume(volume));
     }
 
@@ -226,11 +330,18 @@ fn button_row(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
         if ui.button(t.settings).on_hover_text(t.settings_hint).clicked() {
             actions.push(Action::OpenSettings);
         }
+        let hint = format!("{}: {} {}\n{}", t.other_screens, view.monitors.len(), t.monitors, t.others_hint);
+        if compact {
+            // Ein Knopf, der durch die Arten schaltet.
+            if ui.button(others_name(t, view.others)).on_hover_text(hint).clicked() {
+                actions.push(Action::NextOthers);
+            }
+            return;
+        }
         // Von rechts nach links eingefügt, deshalb in umgekehrter Reihenfolge.
         for mode in Others::ALL.into_iter().rev() {
             let text = others_name(t, mode);
-            let hint = format!("{}: {} {}\n{}", t.other_screens, view.monitors.len(), t.monitors, t.others_hint);
-            if ui.selectable_label(view.others == mode, text).on_hover_text(hint).clicked() {
+            if ui.selectable_label(view.others == mode, text).on_hover_text(&hint).clicked() {
                 actions.push(Action::Others(mode));
             }
         }

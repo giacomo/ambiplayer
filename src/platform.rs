@@ -92,3 +92,17 @@ impl log::Log for StderrLog {
     }
     fn flush(&self) {}
 }
+
+/// Abstand der Ortszeit zu UTC in Sekunden, mit Sommerzeit.
+pub fn utc_offset() -> i64 {
+    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    let mut zone: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `zone` ist ein gültiger Speicherplatz für die Antwort.
+    let season = unsafe { GetTimeZoneInformation(&mut zone) };
+    let extra = match season {
+        2 => zone.DaylightBias,
+        1 => zone.StandardBias,
+        _ => 0,
+    };
+    -i64::from(zone.Bias + extra) * 60
+}

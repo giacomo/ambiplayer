@@ -30,6 +30,8 @@ the [website](https://giacomo.github.io/ambiplayer/).
 - **Three modes for the other screens.** Ambilight, plain black, or off (left as they are).
 - **Music with a visualizer.** MP3, FLAC, WAV, M4A, Opus and other songs play with a spectrum
   that moves to the sound, on one screen or spread over several, with the ambilight following it.
+- **Playlists and live TV.** Opens M3U and M3U8 lists from a file or a network address, with a
+  searchable list sorted into groups, channel switching from the keyboard, and single streams.
 - **Cinema mode.** Fills the black bars around the picture on the video screen with the same
   light, also bars that are part of the film. A bar with subtitles in it stays dark, along with the
   screen next to it. A slider sets how bright the bars are; those screens follow it.
@@ -68,7 +70,7 @@ the [website](https://giacomo.github.io/ambiplayer/).
    **More info**, then **Run anyway**.
 
 Then open a video with the **Open** button or drag a file onto the window, and press
-<kbd>F</kbd> for fullscreen.
+<kbd>F</kbd> for fullscreen. **Address** (<kbd>U</kbd>) opens a stream or a playlist from the network.
 
 ### Build from source
 
@@ -82,7 +84,7 @@ cargo build --release
 ### Command line
 
 ```
-ambiplayer.exe [FILE] [--fullscreen] [--mute] [--settings]
+ambiplayer.exe [FILE or ADDRESS] [--fullscreen] [--mute] [--settings]
 ```
 
 | Option | Effect |
@@ -99,7 +101,10 @@ ambiplayer.exe [FILE] [--fullscreen] [--mute] [--settings]
 | <kbd>F</kbd> or double-click | Toggle fullscreen |
 | <kbd>Space</kbd> | Play / pause |
 | <kbd>←</kbd> <kbd>→</kbd> | Seek 5 seconds |
-| <kbd>Page Down</kbd> / <kbd>Page Up</kbd> | Seek 1 minute back / forward |
+| <kbd>Page Down</kbd> / <kbd>Page Up</kbd> | With a list: next / previous entry. Otherwise: seek 1 minute back / forward |
+| <kbd>U</kbd> | Open an address |
+| <kbd>I</kbd> | Show or hide the channel and programme card |
+| <kbd>L</kbd> | Show the list; type to search, <kbd>↑</kbd> <kbd>↓</kbd> and <kbd>Enter</kbd> to choose |
 | <kbd>↑</kbd> <kbd>↓</kbd> | Volume |
 | <kbd>M</kbd> | Mute |
 | <kbd>A</kbd> | Other screens: ambilight → black → off |
@@ -110,6 +115,24 @@ ambiplayer.exe [FILE] [--fullscreen] [--mute] [--settings]
 
 Audio tracks and subtitles are selected in the control bar. The player always starts at 100 %
 volume.
+
+## Playlists and live TV
+
+Open an `.m3u` or `.m3u8` file, drop it onto the window, or enter its address with **Address**
+(<kbd>U</kbd>). A list of channels or songs appears on the left: type to search, pick a group, and
+press <kbd>Enter</kbd> or click to play. <kbd>Page Up</kbd> and <kbd>Page Down</kbd> switch to the
+neighbouring entry, also in fullscreen. The address and the last entry are remembered.
+
+A stream that does not start is tried again a few times. Of the qualities a stream offers, the
+best one that fits your screens is played; VLC 3 on its own tends to stay at a low one and can go
+silent when switching. So a connection too slow for that quality will stutter. Files in a list play one after another;
+live streams stay until you switch.
+
+Channel logos are shown from the addresses in the list, so they are fetched from whatever servers
+it names. Logos are kept on disk for 30 days and the guide for up to 3 hours, in
+`%LOCALAPPDATA%\AmbiPlayer\cache`; the folder can be deleted at any time. If the list names a programme guide (`url-tvg`, XMLTV, also gzipped), the list shows what
+is on, and switching brings up a card with the current and the next programme; <kbd>I</kbd> shows
+it again.
 
 ## One film across several screens
 
@@ -169,6 +192,8 @@ folder, the `VLC_DIR` environment variable, then the installed version.
 | `src/vlc.rs` | libVLC bindings and frame handover |
 | `src/ambient.rs` | Colour analysis and light calculation |
 | `src/visualizer.rs` | Spectrum picture for songs |
+| `src/playlist.rs`, `src/playlist_ui.rs` | Playlists: reading them and the list on screen |
+| `src/guide.rs`, `src/logos.rs`, `src/cache.rs` | Programme guide, channel logos and their disk cache |
 | `src/layout.rs` | Monitor arrangement and saved settings |
 | `src/gpu.rs`, `src/shader.wgsl` | Rendering |
 | `src/ui.rs`, `src/settings_ui.rs` | Control bar and settings screen |
