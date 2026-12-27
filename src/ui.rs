@@ -22,6 +22,8 @@ pub enum Action {
     ToggleFullscreen,
     Others(Others),
     NextOthers,
+    ToggleCinema,
+    CinemaLevel(f32),
     OpenSettings,
     Language(Language),
     CloseSettings,
@@ -49,6 +51,8 @@ pub struct View<'a> {
     pub has_video: bool,
     pub fullscreen: bool,
     pub others: Others,
+    pub cinema: bool,
+    pub cinema_level: f32,
     pub volume: i32,
     pub muted: bool,
     pub monitors: &'a [Monitor],
@@ -290,7 +294,22 @@ fn screens_menu(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
         };
         ui.label(RichText::new(hint).small().weak());
         ui.label(RichText::new(t.span_hint).small().weak());
+        ui.separator();
+        let mut cinema = view.cinema;
+        if ui.checkbox(&mut cinema, t.cinema).on_hover_text(t.cinema_hint).changed() {
+            actions.push(Action::ToggleCinema);
+        }
+        if let Some(level) = level_slider(ui, t, view.cinema_level, view.cinema) {
+            actions.push(Action::CinemaLevel(level));
+        }
     });
+}
+
+/// Regler für die Helligkeit der Balken im Cinema Mode, in Prozent angezeigt.
+pub fn level_slider(ui: &mut Ui, t: &Texts, level: f32, enabled: bool) -> Option<f32> {
+    let mut percent = (level * 100.0).round();
+    let slider = Slider::new(&mut percent, 0.0..=100.0).integer().suffix(" %").text(t.cinema_level);
+    ui.add_enabled(enabled, slider).on_hover_text(t.cinema_level_hint).changed().then_some(percent / 100.0)
 }
 
 fn track_list(

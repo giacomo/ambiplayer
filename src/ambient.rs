@@ -12,6 +12,11 @@ pub const FIELD_H: usize = 24;
 const RING: usize = 4;
 
 const BAR_THRESHOLD: u32 = 22;
+/// So hell muss etwas in einem Balken sein, damit es als Inhalt zählt (Untertitel).
+const BAR_CONTENT: u8 = 96;
+/// So lange bleibt ein Balken nach dem letzten Inhalt dunkel, damit er und der Bildschirm
+/// daneben zwischen zwei Untertiteln nicht aufflackern.
+const BAR_QUIET: f32 = 3.0;
 
 /// Rechteck in Desktop-Pixeln.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,6 +72,19 @@ impl Rect {
         }
     }
 
+    /// Auf welcher Seite von `self` liegt `other`? Links, oben, rechts, unten; schräg
+    /// versetzte Bildschirme zählen nirgends.
+    pub fn sides_towards(self, other: Rect) -> [bool; 4] {
+        let beside = other.y < self.y + self.h && other.y + other.h > self.y;
+        let stacked = other.x < self.x + self.w && other.x + other.w > self.x;
+        [
+            beside && other.x + other.w <= self.x + self.w * 0.1,
+            stacked && other.y + other.h <= self.y + self.h * 0.1,
+            beside && other.x >= self.x + self.w * 0.9,
+            stacked && other.y >= self.y + self.h * 0.9,
+        ]
+    }
+
     /// Kleinster Abstand zweier Rechtecke (0, wenn sie sich berühren).
     pub fn distance(self, other: Rect) -> f32 {
         let dx = (other.x - (self.x + self.w)).max(self.x - (other.x + other.w)).max(0.0);
@@ -115,6 +133,13 @@ pub fn panorama_warp(left: f32, right: f32, natural: f32) -> (f32, f32) {
     let stretch = (left.max(right) / natural / 1.5).max(1.0);
     (left / natural / stretch, right / natural / stretch)
 }
+
+/// Wie weit am Rand nach Balken oben und unten gesucht wird: je Seite ein Zehntel der
+/// Bildbreite über `…_PART`. Für das Licht zählt nur der äußerste Rand, damit auch lange
+/// Untertitel die Balken nicht verdecken. Zum Abschneiden (`SteadyCrop` beim verteilten
+/// Film) wird breiter geprüft, damit solche Zeilen sichtbar bleiben.
+const LIGHT_PART: usize = 480;
+const CUT_PART: usize = 240;
 
 /// Ausschnitt ohne schwarze Balken, als Anteile 0..1.
 #[derive(Clone, Copy)]
@@ -198,6 +223,15 @@ pub struct LightMap {
     target: Vec<[f32; 3]>,
     pub crop: Crop,
     pub bars: SteadyCrop,
+    /// Die Balken, wie sie der Cinema Mode beleuchtet: lassen sich von Untertiteln nicht stören.
+    pub cinema_bars: SteadyCrop,
+    /// Cinema Mode: Wie stark jeder Balken leuchtet (links, oben, rechts, unten).
+    pub lit: [f32; 4],
+    /// Auf welchen Seiten es in diesem Film schon Balken gab. Bleibt stehen, damit die
+    /// anschließenden Bildschirme nicht bei jedem Untertitel die Helligkeit wechseln.
+    pub barred: [bool; 4],
+    content: [bool; 4],
+    quiet: [f32; 4],
 }
 
 impl Default for LightMap {
@@ -207,6 +241,11 @@ impl Default for LightMap {
             target: vec![[0.0; 3]; LIGHT_W * LIGHT_H],
             crop: Crop::default(),
             bars: SteadyCrop::default(),
+            cinema_bars: SteadyCrop::default(),
+            lit: [1.0; 4],
+            barred: [false; 4],
+            content: [false; 4],
+            quiet: [BAR_QUIET; 4],
         }
     }
 }
@@ -223,13 +262,13 @@ fn bar_size(len: usize, is_dark: impl Fn(usize) -> bool) -> usize {
     (0..limit).find(|&i| !is_dark(i)).unwrap_or(limit)
 }
 
-fn detect_crop(frame: &Frame) -> Option<Crop> {
+fn detect_crop(frame: &Frame, part: usize) -> Option<Crop> {
     let (w, h) = (frame.width as usize, frame.height as usize);
     let dark = |x: usize, y: usize| pixel(frame, x, y).iter().all(|&c| (c as u32) < BAR_THRESHOLD);
-    // Nur die äußeren Fünftel prüfen: mittig im Balken stehen oft Untertitel.
+    // Nur außen prüfen: mittig im Balken stehen oft Untertitel.
     let dark_row = |y: usize| {
         (0..24).all(|i| {
-            let x = (i * 2 + 1) * w / 240;
+            let x = (i * 2 + 1) * w / part;
             dark(x, y) && dark(w - 1 - x, y)
         })
     };
@@ -250,16 +289,43 @@ fn detect_crop(frame: &Frame) -> Option<Crop> {
     Some(Crop { left: s, top: v, right: 1.0 - s, bottom: 1.0 - v })
 }
 
+/// Ist in den Balken etwas zu sehen (links, oben, rechts, unten)?
+fn bar_content(frame: &Frame, crop: Crop) -> [bool; 4] {
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    // Ganz innen liegt durch das Nachschneiden schon etwas Bild, das zählt nicht.
+    let bar = |size: f32, len: usize| ((size - 0.01).max(0.0) * len as f32) as usize;
+    let visible = |xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| {
+        ys.step_by(2)
+            .flat_map(|y| xs.clone().step_by(2).map(move |x| (x, y)))
+            .filter(|&(x, y)| pixel(frame, x, y).iter().any(|&c| c > BAR_CONTENT))
+            // Ein paar helle Punkte sind nur Bildrauschen.
+            .nth(5)
+            .is_some()
+    };
+    let (left, top) = (bar(crop.left, w), bar(crop.top, h));
+    let (right, bottom) = (bar(1.0 - crop.right, w), bar(1.0 - crop.bottom, h));
+    [
+        visible(0..left, 0..h),
+        visible(0..w, 0..top),
+        visible(w - right..w, 0..h),
+        visible(0..w, h - bottom..h),
+    ]
+}
+
 impl LightMap {
     pub fn analyze(&mut self, frame: &Frame) {
         let (w, h) = (frame.width as usize, frame.height as usize);
         if w < 8 || h < 8 {
             return;
         }
-        if let Some(found) = detect_crop(frame) {
-            self.crop = found;
+        if let Some(found) = detect_crop(frame, CUT_PART) {
             self.bars.observe(found);
         }
+        if let Some(found) = detect_crop(frame, LIGHT_PART) {
+            self.crop = found;
+            self.cinema_bars.observe(found);
+        }
+        self.content = bar_content(frame, self.cinema_bars.crop());
         let c = self.crop;
         let (x0, y0) = (c.left * w as f32, c.top * h as f32);
         let cell_w = (c.right - c.left) * w as f32 / LIGHT_W as f32;
@@ -294,6 +360,15 @@ impl LightMap {
                 moving |= diff.abs() > 1.0 / 255.0;
                 cur[i] += diff * k;
             }
+        }
+        for i in 0..4 {
+            let quiet = if self.content[i] { 0.0 } else { (self.quiet[i] + dt).min(BAR_QUIET) };
+            self.quiet[i] = quiet;
+            let diff = if quiet < BAR_QUIET { 0.0 } else { 1.0 } - self.lit[i];
+            // Schnell dunkel, sobald etwas erscheint, und gemächlich wieder hell.
+            let time = if diff < 0.0 { 0.05 } else { 0.35 };
+            self.lit[i] += diff * (1.0 - (-dt / time).exp());
+            moving |= diff.abs() > 0.01 || (!self.content[i] && quiet < BAR_QUIET);
         }
         moving
     }
@@ -374,6 +449,11 @@ impl LightMap {
         self.colors.fill([0.0; 3]);
         self.crop = Crop::default();
         self.bars = SteadyCrop::default();
+        self.cinema_bars = SteadyCrop::default();
+        self.lit = [1.0; 4];
+        self.barred = [false; 4];
+        self.content = [false; 4];
+        self.quiet = [BAR_QUIET; 4];
     }
 }
 
@@ -395,10 +475,49 @@ mod tests {
             let subtitle = (184..196).contains(&y) && (100..284).contains(&x);
             if subtitle || (40..176).contains(&y) { 200 } else { 0 }
         });
-        let crop = detect_crop(&frame).unwrap();
+        let crop = detect_crop(&frame, CUT_PART).unwrap();
         assert!((crop.top - 40.0 / 216.0).abs() < 0.001);
         assert!((crop.bottom - 176.0 / 216.0).abs() < 0.001);
         assert_eq!((crop.left, crop.right), (0.0, 1.0));
+
+        // Eine lange Zeile über drei Viertel der Breite stört das Licht nicht, bleibt aber
+        // beim Abschneiden sichtbar.
+        let long = Frame::from_gray(384, 216, |x, y| {
+            let subtitle = (184..196).contains(&y) && (48..336).contains(&x);
+            if subtitle || (40..176).contains(&y) { 200 } else { 0 }
+        });
+        assert!((detect_crop(&long, LIGHT_PART).unwrap().top - 40.0 / 216.0).abs() < 0.001);
+        // Dort reicht der Balken nur noch bis unter die Zeile.
+        assert!((detect_crop(&long, CUT_PART).unwrap().top - 20.0 / 216.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_bar_with_a_subtitle_goes_dark_and_comes_back() {
+        let crop = Crop { left: 0.0, top: 40.0 / 216.0 + 0.004, right: 1.0, bottom: 176.0 / 216.0 - 0.004 };
+        let picture = |subtitle: bool| {
+            Frame::from_gray(384, 216, move |x, y| {
+                let text = subtitle && (184..196).contains(&y) && (100..284).contains(&x);
+                if text || (40..176).contains(&y) { 200 } else { 0 }
+            })
+        };
+        // Bild bis an den Balkenrand zählt nicht als Inhalt.
+        assert_eq!(bar_content(&picture(false), crop), [false; 4]);
+        assert_eq!(bar_content(&picture(true), crop), [false, false, false, true]);
+
+        let mut map = LightMap { content: [false, false, false, true], ..LightMap::default() };
+        let run = |map: &mut LightMap, seconds: f32| {
+            (0..(seconds / 0.02) as u32).for_each(|_| {
+                map.smooth(0.02);
+            })
+        };
+        run(&mut map, 0.5);
+        assert!(map.lit[3] < 0.01 && map.lit[1] == 1.0);
+        // Kurz nach dem Untertitel noch dunkel, später wieder hell.
+        map.content = [false; 4];
+        run(&mut map, 1.0);
+        assert!(map.lit[3] < 0.01);
+        run(&mut map, 5.0);
+        assert!(map.lit[3] > 0.99);
     }
 
     #[test]
@@ -460,6 +579,17 @@ mod tests {
         assert_eq!(bars.crop().top, 0.0);
         feed(&mut bars, cinema, 140);
         assert!((bars.crop().top - 0.132).abs() < 0.0001);
+    }
+
+    #[test]
+    fn neighbours_are_found_on_their_side() {
+        let video = Rect { x: 0.0, y: 0.0, w: 3840.0, h: 2160.0 };
+        let below = Rect { x: 1200.0, y: 2160.0, w: 1280.0, h: 400.0 };
+        let left = Rect { x: -1920.0, y: 500.0, w: 1920.0, h: 1080.0 };
+        let diagonal = Rect { x: -1280.0, y: 2160.0, w: 1280.0, h: 400.0 };
+        assert_eq!(video.sides_towards(below), [false, false, false, true]);
+        assert_eq!(video.sides_towards(left), [true, false, false, false]);
+        assert_eq!(video.sides_towards(diagonal), [false; 4]);
     }
 
     #[test]

@@ -48,6 +48,7 @@ pub struct Gpu {
     video_pipeline: wgpu::RenderPipeline,
     ambient_pipeline: wgpu::RenderPipeline,
     wall_pipeline: wgpu::RenderPipeline,
+    cinema_pipeline: wgpu::RenderPipeline,
     video: Option<Texture>,
 }
 
@@ -152,7 +153,7 @@ impl Gpu {
             }],
         });
 
-        let pipeline = |vs: &str, fs: &str, layouts: &[Option<&wgpu::BindGroupLayout>], topology| {
+        let pipeline = |vs: &str, fs: &str, layouts: &[Option<&wgpu::BindGroupLayout>], topology, blend| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
                 bind_group_layouts: layouts,
@@ -174,7 +175,7 @@ impl Gpu {
                     module: &shader,
                     entry_point: Some(fs),
                     compilation_options: Default::default(),
-                    targets: &[Some(format.into())],
+                    targets: &[Some(wgpu::ColorTargetState { blend, ..format.into() })],
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -185,12 +186,14 @@ impl Gpu {
             "fs_video",
             &[Some(&texture_layout)],
             wgpu::PrimitiveTopology::TriangleStrip,
+            None,
         );
         let ambient_pipeline = pipeline(
             "vs_full",
             "fs_ambient",
             &[Some(&texture_layout), Some(&uniform_layout)],
             wgpu::PrimitiveTopology::TriangleList,
+            None,
         );
 
         let wall_pipeline = pipeline(
@@ -198,6 +201,15 @@ impl Gpu {
             "fs_wall",
             &[Some(&texture_layout), Some(&uniform_layout)],
             wgpu::PrimitiveTopology::TriangleList,
+            None,
+        );
+
+        let cinema_pipeline = pipeline(
+            "vs_full",
+            "fs_cinema",
+            &[Some(&texture_layout), Some(&uniform_layout)],
+            wgpu::PrimitiveTopology::TriangleList,
+            Some(wgpu::BlendState::ALPHA_BLENDING),
         );
 
         let gpu = Gpu {
@@ -212,6 +224,7 @@ impl Gpu {
             video_pipeline,
             ambient_pipeline,
             wall_pipeline,
+            cinema_pipeline,
             video: None,
         };
         let surface = gpu.configure_new(window, surface);
@@ -367,14 +380,7 @@ impl Gpu {
         AmbientSlot { buffer, bind, field }
     }
 
-    pub fn render_ambient(
-        &self,
-        s: &Surface,
-        slot: &AmbientSlot,
-        uniform: &AmbientUniform,
-        field: &[u8],
-    ) {
-        let Some(frame) = self.acquire(s) else { return };
+    fn upload_light(&self, slot: &AmbientSlot, uniform: &AmbientUniform, field: &[u8]) {
         self.queue.write_texture(
             slot.field.texture.as_image_copy(),
             field,
@@ -386,6 +392,33 @@ impl Gpu {
             slot.field.texture.size(),
         );
         self.queue.write_buffer(&slot.buffer, 0, bytemuck::bytes_of(uniform));
+    }
+
+    /// Legt das Licht in die Balken über das schon gezeichnete Video.
+    pub fn draw_cinema(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        slot: &AmbientSlot,
+        uniform: &AmbientUniform,
+        field: &[u8],
+    ) {
+        self.upload_light(slot, uniform, field);
+        pass.set_viewport(0.0, 0.0, uniform.size[0], uniform.size[1], 0.0, 1.0);
+        pass.set_pipeline(&self.cinema_pipeline);
+        pass.set_bind_group(0, &slot.field.bind, &[]);
+        pass.set_bind_group(1, &slot.bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    pub fn render_ambient(
+        &self,
+        s: &Surface,
+        slot: &AmbientSlot,
+        uniform: &AmbientUniform,
+        field: &[u8],
+    ) {
+        let Some(frame) = self.acquire(s) else { return };
+        self.upload_light(slot, uniform, field);
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {

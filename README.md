@@ -28,6 +28,9 @@ the [website](https://giacomo.github.io/ambiplayer/).
 - **Multi-monitor ambilight.** Each secondary screen is lit from the side facing the video, with
   a smooth falloff into black. Developed on a four-monitor setup.
 - **Three modes for the other screens.** Ambilight, plain black, or off (left as they are).
+- **Cinema mode.** Fills the black bars around the picture on the video screen with the same
+  light, also bars that are part of the film. A bar with subtitles in it stays dark, along with the
+  screen next to it. A slider sets how bright the bars are; those screens follow it.
 - **One film across several screens.** Alternatively, spread the picture over your monitors like
   a video wall: undistorted, stretched to a perfect fit or as a panorama, optionally without the
   film's black bars. The remaining screens keep their ambilight.
@@ -97,6 +100,7 @@ ambiplayer.exe [FILE] [--fullscreen] [--mute] [--settings]
 | <kbd>↑</kbd> <kbd>↓</kbd> | Volume |
 | <kbd>M</kbd> | Mute |
 | <kbd>A</kbd> | Other screens: ambilight → black → off |
+| <kbd>C</kbd> | Cinema mode: light the black bars on the video screen |
 | <kbd>S</kbd> | Spread the film over several screens |
 | <kbd>E</kbd> | Settings |
 | <kbd>Esc</kbd> | Leave settings or fullscreen |

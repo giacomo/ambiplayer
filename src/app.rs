@@ -528,6 +528,112 @@ impl App {
         Some((light.crop.apply(screen.fit(aspect)), unit))
     }
 
+    /// Weiter entfernte Bildschirme bekommen etwas weniger Licht ab.
+    fn strength(&self, gap: f32) -> f32 {
+        self.settings.brightness / (1.0 + gap / 3000.0)
+    }
+
+    /// Je Seite des Videobildschirms: wie hell der dort beleuchtete Bildschirm ist, sonst 0.
+    fn lit_neighbours(&self) -> [f32; 4] {
+        let mut sides = [0.0f32; 4];
+        let Some(video) = self.video_monitor().and_then(|i| self.monitors.get(i)) else {
+            return sides;
+        };
+        let Some((src, _)) = self.light_source(&self.light) else { return sides };
+        for o in self.overlays.iter().filter(|o| o.kind == Kind::Light) {
+            let Some(monitor) = self.monitors.iter().find(|m| m.id == o.id) else { continue };
+            let strength = self.screen_strength(monitor, src);
+            for (side, there) in sides.iter_mut().zip(video.placed.sides_towards(monitor.placed)) {
+                if there {
+                    *side = side.max(strength);
+                }
+            }
+        }
+        sides
+    }
+
+    /// Cinema Mode greift nur im Vollbild und ohne verteilten Film.
+    fn cinema_on(&self) -> bool {
+        self.settings.cinema && self.fullscreen && !self.settings_open && self.span().is_none()
+    }
+
+    /// Videobildschirm und sichtbares Bild darauf, in Pixeln des Hauptfensters.
+    fn cinema_picture(&self) -> Option<(Rect, Rect)> {
+        if !self.cinema_on() {
+            return None;
+        }
+        let config = &self.main.as_ref()?.surface.config;
+        let screen = Rect { x: 0.0, y: 0.0, w: config.width as f32, h: config.height as f32 };
+        let aspect = self.gpu.as_ref()?.video_aspect()?;
+        // Auch Balken, die im Film selbst stecken, leuchten.
+        Some((screen, self.light.cinema_bars.crop().apply(screen.fit(aspect))))
+    }
+
+    /// Merkt sich, wo Balken sind. Liefert `true`, wenn eine Seite dazugekommen ist.
+    fn note_bars(&mut self) -> bool {
+        let Some((screen, src)) = self.cinema_picture() else { return false };
+        let found = [
+            src.x >= 1.0,
+            src.y >= 1.0,
+            screen.w - src.x - src.w >= 1.0,
+            screen.h - src.y - src.h >= 1.0,
+        ];
+        let mut new = false;
+        for (seen, here) in self.light.barred.iter_mut().zip(found) {
+            new |= here && !*seen;
+            *seen |= here;
+        }
+        new
+    }
+
+    /// 1, solange die Balken neben diesem Bildschirm leuchten; steht dort ein Untertitel,
+    /// geht er mit dem Balken aus.
+    fn beside_bar(&self, monitor: &Monitor) -> f32 {
+        let video = self.video_monitor().and_then(|i| self.monitors.get(i));
+        let Some(video) = video.filter(|_| self.cinema_on()) else { return 1.0 };
+        let sides = video.placed.sides_towards(monitor.placed);
+        (0..4)
+            .filter(|&i| sides[i] && self.light.barred[i])
+            .fold(1.0, |level, i| level.min(self.light.lit[i]))
+    }
+
+    /// Helligkeit eines Nebenbildschirms. Schließt er an einen Balken an, folgt er dem
+    /// Regler dafür, damit das Licht ohne Stufe durchläuft.
+    fn screen_strength(&self, monitor: &Monitor, src: Rect) -> f32 {
+        let strength = self.strength(monitor.placed.distance(src));
+        let video = self.video_monitor().and_then(|i| self.monitors.get(i));
+        let at_bar = self.cinema_on()
+            && video.is_some_and(|v| {
+                let sides = v.placed.sides_towards(monitor.placed);
+                sides.iter().zip(self.light.barred).any(|(&there, barred)| there && barred)
+            });
+        if at_bar { strength * self.settings.cinema_level } else { strength }
+    }
+
+    /// Cinema Mode: Licht in den schwarzen Balken des Videobildschirms.
+    fn cinema_light(&self) -> Option<(AmbientUniform, Vec<u8>)> {
+        let (screen, src) = self.cinema_picture()?;
+        let bar = src.x.max(src.y).max(screen.w - src.x - src.w).max(screen.h - src.y - src.h);
+        if bar < 1.0 {
+            return None;
+        }
+        let unit = Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
+        let uniform = AmbientUniform {
+            size: [screen.w, screen.h],
+            src_min: [src.x, src.y],
+            src_max: [src.x + src.w, src.y + src.h],
+            // Zum Bildschirmrand hin fast ausgelaufen, damit das Bild im Mittelpunkt bleibt.
+            reach: bar * 2.0,
+            strength: self.settings.brightness * (self.settings.cinema_level * 1.6).min(1.0),
+            fade: if self.overlays.is_empty() { 1.0 } else { self.fade() },
+            scale: [1.0, 1.0],
+            warp: self.light.lit,
+            crop: self.lit_neighbours(),
+            ..bytemuck::Zeroable::zeroed()
+        };
+        Some((uniform, self.light.field(src, unit, screen)))
+    }
+
     fn render_overlay(&self, index: usize) {
         let Some(gpu) = &self.gpu else { return };
         let o = &self.overlays[index];
@@ -551,8 +657,7 @@ impl App {
             src_max: [src.x + src.w, src.y + src.h],
             gap,
             reach: self.settings.reach * m.w.max(m.h),
-            // Weiter entfernte Bildschirme bekommen etwas weniger Licht ab.
-            strength: self.settings.brightness / (1.0 + gap / 3000.0),
+            strength: self.screen_strength(monitor, src) * self.beside_bar(monitor),
             fade: self.fade(),
             digit: if self.settings_open { monitor.number } else { 0 },
             padding: 0,
@@ -636,6 +741,9 @@ impl App {
     }
 
     fn render_main(&mut self, event_loop: &ActiveEventLoop) {
+        if self.note_bars() {
+            self.redraw_overlays();
+        }
         let show_controls = self.controls_visible();
         let video_monitor = self.video_monitor();
         let texts = self.texts();
@@ -643,6 +751,7 @@ impl App {
             let monitor = self.monitors.get(video_monitor?)?;
             Some(self.wall_uniform(monitor, &span))
         });
+        let cinema = self.cinema_light();
         let (Some(main), Some(gpu)) = (&mut self.main, &self.gpu) else { return };
         let window = main.surface.window.clone();
 
@@ -654,6 +763,8 @@ impl App {
             has_video: gpu.video_aspect().is_some(),
             fullscreen: self.fullscreen,
             others: self.settings.others,
+            cinema: self.settings.cinema,
+            cinema_level: self.settings.cinema_level,
             volume: self.volume,
             muted: self.muted,
             monitors: &self.monitors,
@@ -671,6 +782,8 @@ impl App {
             video: video_monitor,
             preview: self.preview,
             others: self.settings.others,
+            cinema: self.settings.cinema,
+            cinema_level: self.settings.cinema_level,
             brightness: self.settings.brightness,
             reach: self.settings.reach,
         });
@@ -734,6 +847,9 @@ impl App {
                     };
                     let r = area.fit(aspect);
                     gpu.draw_video(&mut pass, r.x, r.y, r.w, r.h);
+                    if let (Some((uniform, field)), Some(slot)) = (&cinema, &self.main_slot) {
+                        gpu.draw_cinema(&mut pass, slot, uniform, field);
+                    }
                 }
                 main.renderer.render(&mut pass, &jobs, &screen);
             }
@@ -788,6 +904,17 @@ impl App {
             Action::ToggleFullscreen => self.set_fullscreen(!self.fullscreen),
             Action::Others(mode) => self.set_others(mode),
             Action::NextOthers => self.set_others(self.settings.others.next()),
+            Action::ToggleCinema => {
+                self.settings.cinema = !self.settings.cinema;
+                self.settings.save();
+                self.redraw_main();
+                self.redraw_overlays();
+            }
+            Action::CinemaLevel(v) => {
+                self.settings.cinema_level = v;
+                self.redraw_main();
+                self.redraw_overlays();
+            }
             Action::Brightness(v) => {
                 self.settings.brightness = v;
                 self.redraw_overlays();
@@ -840,6 +967,7 @@ impl App {
             Key::Character(c) if !repeat => match c.to_lowercase().as_str() {
                 "f" => Action::ToggleFullscreen,
                 "a" => Action::NextOthers,
+                "c" => Action::ToggleCinema,
                 "s" if !self.settings_open => Action::ToggleSpan,
                 "m" => Action::ToggleMute,
                 "o" => Action::Open,
@@ -895,6 +1023,9 @@ impl App {
         }
         if fading || self.light_moving {
             self.redraw_overlays();
+            if self.settings.cinema {
+                self.redraw_main();
+            }
         }
 
         if self.cursor_shown != (!self.fullscreen || self.controls_visible()) {

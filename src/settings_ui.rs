@@ -7,7 +7,7 @@ use egui::{
 
 use crate::i18n::Language;
 use crate::layout::{Monitor, Others};
-use crate::ui::{Action, others_name};
+use crate::ui::{Action, level_slider, others_name};
 
 pub struct SettingsView<'a> {
     pub language: Language,
@@ -16,6 +16,8 @@ pub struct SettingsView<'a> {
     pub video: Option<usize>,
     pub preview: bool,
     pub others: Others,
+    pub cinema: bool,
+    pub cinema_level: f32,
     pub brightness: f32,
     pub reach: f32,
 }
@@ -59,7 +61,7 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, canvas: &mut Option<Canvas>, actio
     });
 
     Panel::bottom("settings_foot").frame(bar).show(ui, |ui| {
-        ui.spacing_mut().slider_width = 220.0;
+        ui.spacing_mut().slider_width = 160.0;
         ui.horizontal(|ui| {
             let mut brightness = view.brightness;
             if ui.add(Slider::new(&mut brightness, 0.0..=2.0).text(t.brightness)).changed() {
@@ -70,6 +72,10 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, canvas: &mut Option<Canvas>, actio
             if ui.add(Slider::new(&mut reach, 0.15..=1.5).text(t.reach)).changed() {
                 actions.push(Action::Reach(reach));
             }
+            ui.add_space(24.0);
+            if let Some(level) = level_slider(ui, t, view.cinema_level, view.cinema) {
+                actions.push(Action::CinemaLevel(level));
+            }
         });
         ui.horizontal(|ui| {
             ui.label(t.other_screens).on_hover_text(t.others_hint);
@@ -77,6 +83,11 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, canvas: &mut Option<Canvas>, actio
                 if ui.selectable_label(view.others == mode, others_name(t, mode)).clicked() {
                     actions.push(Action::Others(mode));
                 }
+            }
+            ui.add_space(12.0);
+            let mut cinema = view.cinema;
+            if ui.checkbox(&mut cinema, t.cinema).on_hover_text(t.cinema_hint).changed() {
+                actions.push(Action::ToggleCinema);
             }
             ui.add_space(12.0);
             let mut preview = view.preview;
@@ -187,6 +198,8 @@ mod tests {
             video: Some(0),
             preview: false,
             others: Others::Ambilight,
+            cinema: false,
+            cinema_level: 0.5,
             brightness: 1.0,
             reach: 0.6,
         };

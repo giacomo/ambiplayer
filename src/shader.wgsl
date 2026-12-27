@@ -84,27 +84,56 @@ fn fs_ambient(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         return vec4f(0.85, 0.85, 0.85, 1.0);
     }
 
-    let p = amb.origin + pos.xy;
+    return vec4f(glow(pos.xy, amb.strength, true), 1.0);
+}
+
+// Schein, der vom Bild (src_min..src_max) auf diese Stelle fällt.
+// Ohne `fading` leuchtet die Stelle überall gleich stark.
+fn glow(at: vec2f, strength: f32, fading: bool) -> vec3f {
+    let p = amb.origin + at;
     let q = clamp(p, amb.src_min, amb.src_max);
     let delta = p - q;
     let dist = length(delta);
 
     let x = clamp(max(dist - amb.gap, 0.0) / amb.reach, 0.0, 1.0);
-    let falloff = pow(1.0 - x, 2.4);
+    let falloff = select(1.0, pow(1.0 - x, 2.4), fading);
     if falloff <= 0.0 {
-        return vec4f(0.0, 0.0, 0.0, 1.0);
+        return vec3f(0.0);
     }
 
     // Die Farbe kommt aus einem groben, bereits weichen Lichtfeld (siehe ambient.rs).
-    var color = textureSampleLevel(tex, samp, pos.xy / amb.size, 0.0).rgb;
+    var color = textureSampleLevel(tex, samp, at / amb.size, 0.0).rgb;
 
     // Etwas kräftiger als das Original, wie bei LED-Ambilight.
     let luma = dot(color, vec3f(0.2126, 0.7152, 0.0722));
     color = max(mix(vec3f(luma), color, 1.3), vec3f(0.0));
 
-    let lit = color * falloff * amb.strength * amb.fade;
-    let noise = (hash(pos.xy) - 0.5) / 255.0;  // gegen Farbstufen im Verlauf
-    return vec4f(lit + noise, 1.0);
+    let lit = color * falloff * strength * amb.fade;
+    let noise = (hash(at) - 0.5) / 255.0;  // gegen Farbstufen im Verlauf
+    return lit + noise;
+}
+
+// ---------------------------------------------------------------- Cinema Mode
+
+// Licht in den schwarzen Balken des Videobildschirms, über das fertige Video gelegt.
+// Je Seite (links, oben, rechts, unten) sagt `warp`, wie weit der Balken leuchten darf, und
+// `crop`, wie hell der dort anschließende Bildschirm ist (0 = keiner).
+@fragment
+fn fs_cinema(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    let before = pos.xy < amb.src_min;
+    let after = pos.xy > amb.src_max;
+    if !any(before) && !any(after) {
+        discard;
+    }
+    var lit = 1.0;
+    var next = 0.0;
+    if before.x { lit = min(lit, amb.warp.x); next = max(next, amb.crop.x); }
+    if before.y { lit = min(lit, amb.warp.y); next = max(next, amb.crop.y); }
+    if after.x { lit = min(lit, amb.warp.z); next = max(next, amb.crop.z); }
+    if after.y { lit = min(lit, amb.warp.w); next = max(next, amb.crop.w); }
+    // Zu einem beleuchteten Bildschirm läuft das Licht durch, sonst zum Rand hin aus.
+    let alone = next == 0.0;
+    return vec4f(glow(pos.xy, select(next, amb.strength, alone), alone), lit);
 }
 
 // ---------------------------------------------------------------- Verteiltes Bild

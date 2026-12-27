@@ -107,6 +107,10 @@ pub struct Settings {
     pub fit: Fit,
     /// Schwarze Balken im Film vor dem Verteilen abschneiden.
     pub crop_bars: bool,
+    /// Licht in den schwarzen Balken des Videobildschirms.
+    pub cinema: bool,
+    /// Wie hell diese Balken sind, 0 bis 1; bei 1 so hell wie der anschließende Bildschirm.
+    pub cinema_level: f32,
     /// 0 = ganzes Bild sichtbar, 1 = alle Bildschirme gefüllt.
     pub zoom: f32,
     /// Gespeicherte Positionen je Hardware-Kennung.
@@ -124,6 +128,8 @@ impl Default for Settings {
             span: BTreeSet::new(),
             fit: Fit::default(),
             crop_bars: false,
+            cinema: false,
+            cinema_level: 0.5,
             zoom: 1.0,
             positions: BTreeMap::new(),
         }
@@ -175,6 +181,8 @@ impl Settings {
                 "ambilight" if value.trim() == "0" => s.others = Others::Off,
                 "span_on" => s.span_on = value.trim() == "1",
                 "crop_bars" => s.crop_bars = value.trim() == "1",
+                "cinema" => s.cinema = value.trim() == "1",
+                "cinema_level" => s.cinema_level = number.unwrap_or(s.cinema_level).clamp(0.0, 1.0),
                 "fit" => s.fit = Fit::from_code(value.trim()).unwrap_or_default(),
                 // Written by the version that only had this one mode besides the default.
                 "perfect" if value.trim() == "1" => s.fit = Fit::Perfect,
@@ -205,10 +213,12 @@ impl Settings {
             self.others.code()
         );
         out += &format!(
-            "span_on={}\nfit={}\ncrop_bars={}\nzoom={}\n",
+            "span_on={}\nfit={}\ncrop_bars={}\ncinema={}\ncinema_level={}\nzoom={}\n",
             self.span_on as u8,
             self.fit.code(),
             self.crop_bars as u8,
+            self.cinema as u8,
+            self.cinema_level,
             self.zoom
         );
         for id in &self.span {
@@ -361,6 +371,8 @@ mod tests {
             span_on: true,
             fit: Fit::Panorama,
             crop_bars: true,
+            cinema: true,
+            cinema_level: 0.25,
             zoom: 0.5,
             ..Settings::default()
         };
@@ -370,7 +382,8 @@ mod tests {
         assert_eq!((back.brightness, back.others), (1.25, Others::Black));
         assert_eq!(back.positions, s.positions);
         assert_eq!((back.span_on, back.zoom, back.span), (true, 0.5, s.span));
-        assert_eq!((back.fit, back.crop_bars), (Fit::Panorama, true));
+        assert_eq!((back.fit, back.crop_bars, back.cinema), (Fit::Panorama, true, true));
+        assert_eq!(back.cinema_level, 0.25);
         assert_eq!(back.language, Language::German);
     }
 
