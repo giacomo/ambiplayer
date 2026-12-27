@@ -208,6 +208,8 @@ impl Bar {
 /// mehr abgeschnitten erst, wenn die Balken lange genug da sind.
 #[derive(Default)]
 pub struct SteadyCrop {
+    /// Fürs Licht wird kaum nachgeschnitten, beim Abschneiden etwas mehr.
+    for_light: bool,
     frames: u32,
     vertical: Bar,
     horizontal: Bar,
@@ -222,16 +224,149 @@ impl SteadyCrop {
         self.horizontal.observe(found.left, hold);
     }
 
+    fn light() -> Self {
+        SteadyCrop { for_light: true, ..SteadyCrop::default() }
+    }
+
     pub fn crop(&self) -> Crop {
-        // An der Kante blutet Farbe ins Schwarz, deshalb einen Hauch mehr abschneiden.
+        // An der Kante blutet Farbe ins Schwarz, deshalb beim Abschneiden einen Hauch mehr.
+        // Das Licht soll dagegen genau an der Kante enden, sonst liegt es schon im Bild.
         // Ein, zwei dunkle Pixel am Rand sind kein Balken.
-        let trim = |size: f32| if size > 0.005 { size + 0.004 } else { 0.0 };
+        let extra = if self.for_light { 0.0005 } else { 0.004 };
+        let trim = |size: f32| if size > 0.005 { size + extra } else { 0.0 };
         let (s, v) = (trim(self.horizontal.size), trim(self.vertical.size));
         Crop { left: s, top: v, right: 1.0 - s, bottom: 1.0 - v }
     }
 }
 
+/// Dunkle Flächen in Senderlogos, die das Licht des Cinema Mode frei lässt (0 = nein, 255 = ja),
+/// in halber Auflösung des Bilds. Die hellen Teile spart der Shader Pixel für Pixel selbst aus.
+/// Ohne Balken leer.
+#[derive(Default)]
+pub struct Mask {
+    pub data: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Sucht in den Balken große helle Formen und merkt sich, was sie einschließen, etwa das
+/// Dreieck in einem Logo. Die Innenräume von Buchstaben bleiben dafür zu klein und bekommen Licht.
+fn overlay_mask(frame: &Frame, crop: Crop) -> Mask {
+    let (w, h) = (frame.width as usize / 2, frame.height as usize / 2);
+    let (left, top) = ((crop.left * w as f32) as usize, (crop.top * h as f32) as usize);
+    let right = ((crop.right * w as f32).ceil() as usize).min(w);
+    let bottom = ((crop.bottom * h as f32).ceil() as usize).min(h);
+    if left == 0 && top == 0 && right == w && bottom == h {
+        return Mask::default();
+    }
+    let in_bar = |x: usize, y: usize| x < left || x >= right || y < top || y >= bottom;
+    let bright: Vec<bool> = (0..w * h)
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            in_bar(x, y)
+                && [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    .iter()
+                    .any(|&(dx, dy)| pixel(frame, x * 2 + dx, y * 2 + dy).iter().any(|&c| c > 40))
+        })
+        .collect();
+
+    let mut data = vec![0u8; w * h];
+    let mut seen = vec![false; w * h];
+    let mut shape = Vec::new();
+    for start in 0..w * h {
+        if !bright[start] || seen[start] {
+            continue;
+        }
+        shape.clear();
+        shape.push(start);
+        seen[start] = true;
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        let mut next = 0;
+        while next < shape.len() {
+            let (x, y) = (shape[next] % w, shape[next] / w);
+            next += 1;
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            for ny in y.saturating_sub(1)..(y + 2).min(h) {
+                for nx in x.saturating_sub(1)..(x + 2).min(w) {
+                    let n = ny * w + nx;
+                    if bright[n] && !seen[n] {
+                        seen[n] = true;
+                        shape.push(n);
+                    }
+                }
+            }
+        }
+        let (bw, bh) = (x1 - x0 + 1, y1 - y0 + 1);
+        if bw.max(bh) * 14 < h || bw.min(bh) * 36 < h {
+            continue;
+        }
+        // Von einem Rahmen um die Form aus fluten: Was nicht erreicht wird, ist eingeschlossen.
+        // Zum Bild hin gilt die Form als geschlossen, sonst liefe ein Logo auf der Kante aus.
+        let (gw, gh) = (bw + 2, bh + 2);
+        let mut free = vec![true; gw * gh];
+        shape.iter().for_each(|&i| free[(i / w + 1 - y0) * gw + (i % w + 1 - x0)] = false);
+        let position = |c: usize| ((c % gw + x0).wrapping_sub(1), (c / gw + y0).wrapping_sub(1));
+        let outside = |x: usize, y: usize| x >= w || y >= h;
+        let passable = |c: usize| {
+            let (x, y) = position(c);
+            free[c] && (outside(x, y) || in_bar(x, y))
+        };
+        let mut reached = vec![false; gw * gh];
+        let mut open: Vec<usize> = (0..gw * gh)
+            .filter(|&c| c % gw == 0 || c % gw == gw - 1 || c / gw == 0 || c / gw == gh - 1)
+            .filter(|&c| passable(c))
+            .collect();
+        open.iter().for_each(|&c| reached[c] = true);
+        while let Some(c) = open.pop() {
+            let beside = [
+                (c % gw > 0).then(|| c - 1),
+                (c % gw + 1 < gw).then(|| c + 1),
+                (c >= gw).then(|| c - gw),
+                (c + gw < gw * gh).then(|| c + gw),
+            ];
+            for n in beside.into_iter().flatten() {
+                if !reached[n] && passable(n) {
+                    reached[n] = true;
+                    open.push(n);
+                }
+            }
+        }
+        for c in (0..gw * gh).filter(|&c| !reached[c] && passable(c)) {
+            let (x, y) = position(c);
+            // Einen Punkt in die Form hinein, damit an ihrem Innenrand nichts durchscheint.
+            for (x, y) in [(x, y), (x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
+                if x < w && y < h && in_bar(x, y) {
+                    data[y * w + x] = 255;
+                }
+            }
+        }
+    }
+
+    // Das Licht reicht ein paar Pixel ins Bild: dort gilt, was am Rand des Balkens gilt.
+    for k in 0..2 {
+        for y in 0..h {
+            if left > 0 && left + k < w {
+                data[y * w + left + k] = data[y * w + left - 1];
+            }
+            if right < w && right > k {
+                data[y * w + right - 1 - k] = data[y * w + right];
+            }
+        }
+        for x in 0..w {
+            if top > 0 && top + k < h {
+                data[(top + k) * w + x] = data[(top - 1) * w + x];
+            }
+            if bottom < h && bottom > k {
+                data[(bottom - 1 - k) * w + x] = data[bottom * w + x];
+            }
+        }
+    }
+    Mask { data, width: w as u32, height: h as u32 }
+}
+
 pub struct LightMap {
+    /// Aussparungen im Licht des Cinema Mode zum letzten Bild.
+    pub mask: Mask,
     colors: Vec<[f32; 3]>,
     target: Vec<[f32; 3]>,
     pub crop: Crop,
@@ -253,8 +388,9 @@ impl Default for LightMap {
             colors: vec![[0.0; 3]; LIGHT_W * LIGHT_H],
             target: vec![[0.0; 3]; LIGHT_W * LIGHT_H],
             crop: Crop::default(),
+            mask: Mask::default(),
             bars: SteadyCrop::default(),
-            cinema_bars: SteadyCrop::default(),
+            cinema_bars: SteadyCrop::light(),
             lit: [1.0; 4],
             barred: [false; 4],
             content: [false; 4],
@@ -404,6 +540,7 @@ impl LightMap {
             self.cinema_bars.observe(found);
         }
         self.content = bar_content(frame, self.cinema_bars.crop());
+        self.mask = overlay_mask(frame, self.cinema_bars.crop());
         self.sample(frame);
     }
 
@@ -411,7 +548,8 @@ impl LightMap {
     pub fn analyze_full(&mut self, frame: &Frame) {
         self.crop = Crop::default();
         self.bars = SteadyCrop::default();
-        self.cinema_bars = SteadyCrop::default();
+        self.cinema_bars = SteadyCrop::light();
+        self.mask = Mask::default();
         self.content = [false; 4];
         self.sample(frame);
     }
@@ -542,7 +680,8 @@ impl LightMap {
         self.colors.fill([0.0; 3]);
         self.crop = Crop::default();
         self.bars = SteadyCrop::default();
-        self.cinema_bars = SteadyCrop::default();
+        self.cinema_bars = SteadyCrop::light();
+        self.mask = Mask::default();
         self.lit = [1.0; 4];
         self.barred = [false; 4];
         self.content = [false; 4];
@@ -640,6 +779,24 @@ mod tests {
         let crop = detect_crop(&frame, LIGHT_PART).unwrap();
         assert!((crop.top - 36.0 / 216.0).abs() < 0.001);
         assert_eq!(bar_content(&frame, crop), [false; 4]);
+    }
+
+    #[test]
+    fn the_light_leaves_the_dark_parts_of_a_logo_free() {
+        let frame = Frame::from_gray(384, 216, |x, y| {
+            // Ein großes Logo mit dunklem Feld in der Mitte und ein kleiner Ring wie ein O.
+            let logo = (4..36).contains(&y) && (20..80).contains(&x);
+            let inside = (14..26).contains(&y) && (36..64).contains(&x);
+            let ring = (10..20).contains(&y) && (200..210).contains(&x);
+            let hollow = (12..18).contains(&y) && (202..208).contains(&x);
+            if (40..176).contains(&y) || (logo && !inside) || (ring && !hollow) { 200 } else { 0 }
+        });
+        let crop = Crop { left: 0.0, top: 40.0 / 216.0, right: 1.0, bottom: 176.0 / 216.0 };
+        let mask = overlay_mask(&frame, crop);
+        let at = |x: usize, y: usize| mask.data[y / 2 * mask.width as usize + x / 2];
+        assert_eq!(at(50, 20), 255, "dark field of the logo");
+        assert_eq!(at(204, 14), 0, "inside of a letter");
+        assert_eq!((at(120, 20), at(100, 100)), (0, 0), "empty bar and picture");
     }
 
     #[test]

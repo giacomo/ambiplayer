@@ -927,6 +927,10 @@ impl App {
             scale: [1.0, 1.0],
             warp: self.light.lit,
             crop: self.lit_neighbours(),
+            frame: {
+                let whole = screen.fit(self.gpu.as_ref()?.video_aspect()?);
+                [whole.x, whole.y, whole.w, whole.h]
+            },
             ..bytemuck::Zeroable::zeroed()
         };
         Some((uniform, self.light.field(src, unit, screen)))
@@ -962,6 +966,7 @@ impl App {
             scale: [1.0, 1.0],
             warp: [0.0; 4],
             crop: [0.0, 0.0, 1.0, 1.0],
+            frame: [0.0; 4],
         };
         gpu.render_ambient(&o.surface, &o.slot, &uniform, &light.field(src, window, m));
     }
@@ -1661,6 +1666,7 @@ impl ApplicationHandler<UserEvent> for App {
                 });
                 if fresh {
                     gpu.set_video_aspect(self.player.video_aspect());
+                    gpu.set_mask(&self.light.mask);
                     self.video_seen = true;
                     if self.visual_on {
                         self.stop_visual();

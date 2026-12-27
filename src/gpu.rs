@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use winit::window::Window;
 
-use crate::ambient::{FIELD_H, FIELD_W};
+use crate::ambient::{FIELD_H, FIELD_W, Mask};
 use crate::vlc::Frame;
 
 #[repr(C)]
@@ -23,6 +23,8 @@ pub struct AmbientUniform {
     pub scale: [f32; 2],
     pub warp: [f32; 4],
     pub crop: [f32; 4],
+    /// Cinema Mode: Lage des ganzen Videobilds (x, y, Breite, Höhe).
+    pub frame: [f32; 4],
 }
 
 pub struct Surface {
@@ -50,6 +52,8 @@ pub struct Gpu {
     wall_pipeline: wgpu::RenderPipeline,
     cinema_pipeline: wgpu::RenderPipeline,
     video: Option<Texture>,
+    /// Aussparungen im Licht des Cinema Mode.
+    mask: Texture,
     /// Seitenverhältnis laut Videospur, falls es von dem der Bilddaten abweicht.
     aspect: Option<f32>,
 }
@@ -206,23 +210,25 @@ impl Gpu {
             None,
         );
 
-        // Das Licht hellt nur auf: Im Schwarzen steht es voll, Senderlogos darin bleiben.
-        let lighten = wgpu::BlendState {
+        // Das Licht kommt zum Bild dazu. So behalten Logos ihre Farbe und weiche Ränder.
+        let add = wgpu::BlendState {
             color: wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::One,
                 dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Max,
+                operation: wgpu::BlendOperation::Add,
             },
             alpha: wgpu::BlendComponent::REPLACE,
         };
         let cinema_pipeline = pipeline(
             "vs_full",
             "fs_cinema",
-            &[Some(&texture_layout), Some(&uniform_layout)],
+            &[Some(&texture_layout), Some(&uniform_layout), Some(&texture_layout), Some(&texture_layout)],
             wgpu::PrimitiveTopology::TriangleList,
-            Some(lighten),
+            Some(add),
         );
 
+        // Neue Texturen sind leer: Es wird nichts ausgespart.
+        let mask = create_texture(&device, &texture_layout, &sampler, 1, 1, wgpu::TextureFormat::R8Unorm);
         let gpu = Gpu {
             instance,
             adapter,
@@ -237,6 +243,7 @@ impl Gpu {
             wall_pipeline,
             cinema_pipeline,
             video: None,
+            mask,
             aspect: None,
         };
         let surface = gpu.configure_new(window, surface);
@@ -318,6 +325,31 @@ impl Gpu {
                 rows_per_image: Some(frame.height),
             },
             texture.size(),
+        );
+    }
+
+    pub fn set_mask(&mut self, mask: &Mask) {
+        let (width, height) = (mask.width.max(1), mask.height.max(1));
+        let size = self.mask.texture.size();
+        if (size.width, size.height) != (width, height) {
+            self.mask = create_texture(
+                &self.device,
+                &self.texture_layout,
+                &self.sampler,
+                width,
+                height,
+                wgpu::TextureFormat::R8Unorm,
+            );
+        }
+        self.queue.write_texture(
+            self.mask.texture.as_image_copy(),
+            if mask.data.is_empty() { &[0] } else { &mask.data },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width),
+                rows_per_image: Some(height),
+            },
+            self.mask.texture.size(),
         );
     }
 
@@ -423,11 +455,14 @@ impl Gpu {
         uniform: &AmbientUniform,
         field: &[u8],
     ) {
+        let Some(video) = &self.video else { return };
         self.upload_light(slot, uniform, field);
         pass.set_viewport(0.0, 0.0, uniform.size[0], uniform.size[1], 0.0, 1.0);
         pass.set_pipeline(&self.cinema_pipeline);
         pass.set_bind_group(0, &slot.field.bind, &[]);
         pass.set_bind_group(1, &slot.bind, &[]);
+        pass.set_bind_group(2, &self.mask.bind, &[]);
+        pass.set_bind_group(3, &video.bind, &[]);
         pass.draw(0..3, 0..1);
     }
 

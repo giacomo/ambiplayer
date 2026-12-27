@@ -46,6 +46,7 @@ struct Ambient {
     scale: vec2f,    // nur für das verteilte Bild: Einheiten je Pixel
     warp: vec4f,     // nur Panorama: Bildmitte, links, rechts, an/aus
     crop: vec4f,     // gezeigter Teil des Videobilds: links, oben, rechts, unten
+    frame: vec4f,    // nur Cinema Mode: ganzes Videobild (x, y, Breite, Höhe)
 }
 
 @group(1) @binding(0) var<uniform> amb: Ambient;
@@ -115,13 +116,24 @@ fn glow(at: vec2f, strength: f32, fading: bool) -> vec3f {
 
 // ---------------------------------------------------------------- Cinema Mode
 
+// Dunkle Flächen in Logos, die das Licht frei lässt, und das Videobild selbst.
+@group(2) @binding(0) var mask: texture_2d<f32>;
+@group(2) @binding(1) var mask_samp: sampler;
+@group(3) @binding(0) var video: texture_2d<f32>;
+@group(3) @binding(1) var video_samp: sampler;
+
+// So weit reicht das Licht ins Bild: Sender laufen an der Kante oft über ein paar Pixel dunkel aus.
+const EDGE: f32 = 8.0;
+
 // Licht in den schwarzen Balken des Videobildschirms, über das fertige Video gelegt.
 // Je Seite (links, oben, rechts, unten) sagt `warp`, wie weit der Balken leuchten darf, und
 // `crop`, wie hell der dort anschließende Bildschirm ist (0 = keiner).
 @fragment
 fn fs_cinema(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-    let before = pos.xy < amb.src_min;
-    let after = pos.xy > amb.src_max;
+    let near = amb.src_min + select(vec2f(0.0), vec2f(EDGE), amb.src_min > vec2f(1.0));
+    let far = amb.src_max - select(vec2f(0.0), vec2f(EDGE), amb.src_max < amb.size - 1.0);
+    let before = pos.xy < near;
+    let after = pos.xy > far;
     if !any(before) && !any(after) {
         discard;
     }
@@ -133,7 +145,44 @@ fn fs_cinema(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     if after.y { lit = min(lit, amb.warp.w); next = max(next, amb.crop.w); }
     // Zu einem beleuchteten Bildschirm läuft das Licht durch, sonst zum Rand hin aus.
     let alone = next == 0.0;
-    return vec4f(glow(pos.xy, select(next, amb.strength, alone), alone) * lit, 1.0);
+    let uv = (pos.xy - amb.frame.xy) / amb.frame.zw;
+    var own = vec3f(0.0);
+    var hole = 0.0;
+    if all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0)) {
+        own = textureSampleLevel(video, video_samp, uv, 0.0).rgb;
+        hole = textureSampleLevel(mask, mask_samp, uv, 0.0).r;
+    }
+    let light = glow(pos.xy, select(next, amb.strength, alone), alone) * lit * (1.0 - hole);
+    let bright = max(own.r, max(own.g, own.b));
+    // Auffüllen, was dunkler ist als das Licht. Gerechnet wird mit der Helligkeit, nicht je
+    // Farbkanal, sonst würde aus einem roten Logo ein rosa Streifen.
+    let level = max(light.r, max(light.g, light.b));
+    let fill = light * clamp(1.0 - bright / max(level, 0.001), 0.0, 1.0);
+    // Im Bild wird nur aufgefüllt.
+    if all(pos.xy >= amb.src_min) && all(pos.xy <= amb.src_max) {
+        // Ragt etwas Helles aus dem Balken hier herein, bleibt es unberührt.
+        var outer = pos.xy;
+        outer = select(outer, amb.src_min - 3.0, before);
+        outer = select(outer, amb.src_max + 3.0, after);
+        // Auch daneben nachsehen: die dunkle Spitze eines Logos liegt zwischen zwei hellen Teilen.
+        // Eine Seite allein genügt nicht, sonst bliebe neben jedem Logo ein dunkler Strich.
+        let along = select(vec2f(8.0, 0.0), vec2f(0.0, 8.0), before.x || after.x);
+        var near_by: array<f32, 5>;
+        for (var k = 0; k < 5; k++) {
+            let source = (outer + along * f32(k - 2) - amb.frame.xy) / amb.frame.zw;
+            let c = textureSampleLevel(video, video_samp, source, 0.0).rgb;
+            near_by[k] = max(c.r, max(c.g, c.b));
+        }
+        let sides = min(max(near_by[0], near_by[1]), max(near_by[3], near_by[4]));
+        let crossing = max(near_by[2], sides);
+        let whole = 1.0 - smoothstep(0.1, 0.4, crossing);
+        return vec4f(fill * whole, 1.0);
+    }
+    // Im Balken: Fast Schwarzes wird ebenso aufgefüllt (sonst stünden Kompressionsreste als
+    // Streifen da). Bei Logos kommt umso weniger Licht dazu, je heller sie sind, so bleiben
+    // ihre Ränder weich.
+    let cover = clamp((bright - 0.06) / 0.65, 0.0, 1.0);
+    return vec4f(mix(fill, light * (1.0 - cover), smoothstep(0.12, 0.35, bright)), 1.0);
 }
 
 // ---------------------------------------------------------------- Verteiltes Bild
