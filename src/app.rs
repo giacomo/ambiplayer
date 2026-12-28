@@ -590,13 +590,13 @@ impl App {
                 let monitor = self.monitors.iter().find(|m| m.real == real)?;
                 // Gespiegelte Bildschirme liegen an derselben Position.
                 let is_video = video == Some(h.position());
-                // Der Fokus-Modus gilt auch, wenn ein anderes Programm vorne ist. Nur das
-                // Vollbild des Films lässt er frei, und in den Einstellungen pausiert er.
+                // Der Fokus-Modus gilt auch, wenn ein anderes Programm vorne ist.
                 let dark = self.focus.as_ref().is_some_and(|f| f.contains(&monitor.id));
-                if dark && !self.settings_open && !(is_video && self.fullscreen) {
+                if dark {
                     return Some((h, Kind::Focus));
                 }
-                if is_video || video.is_none() || self.suspended {
+                // Mit dem Fenster ist im Fokus-Modus auch dessen Licht weg.
+                if is_video || video.is_none() || self.suspended || self.focus.is_some() {
                     return None;
                 }
                 let kind = if self.settings_open {
@@ -701,16 +701,45 @@ impl App {
         }
     }
 
+    /// Läuft etwas oder kommt gleich? Angehalten zählt dazu, gestoppt und zu Ende nicht.
+    fn playing(&self) -> bool {
+        self.preparing
+            || self.retry_at.is_some()
+            || self.loading.is_some()
+            || matches!(self.player.state(), State::Loading | State::Playing | State::Paused)
+    }
+
+    /// Den Fokus-Modus gibt es nur, solange nichts läuft. Dann verschwindet das Fenster auch aus
+    /// der Taskleiste, und wer es wieder öffnet, beendet den Modus.
     fn toggle_focus(&mut self) {
-        self.focus = match self.focus {
-            Some(_) => None,
-            None => Some(self.focus_screens()),
-        };
+        if self.focus.is_some() {
+            self.focus = None;
+            self.show_player();
+        } else if self.playing() || self.dialog_open {
+            self.show_player();
+            return;
+        } else {
+            if self.settings_open {
+                self.open_settings(false);
+            }
+            self.focus = Some(self.focus_screens());
+            // Ohne Symbol neben der Uhr käme das Fenster nie zurück.
+            if let (Some(window), Some(_)) = (self.window(), &self.tray) {
+                window.set_visible(false);
+            }
+        }
         if let Some(tray) = &self.tray {
             tray.set_focus(self.focus.is_some());
         }
         self.monitor_check = Instant::now();
         self.next_tick = Instant::now();
+    }
+
+    fn show_player(&mut self) {
+        let Some(window) = self.window() else { return };
+        window.set_visible(true);
+        window.set_minimized(false);
+        window.focus_window();
     }
 
     fn focus_screens(&self) -> BTreeSet<String> {
@@ -759,10 +788,6 @@ impl App {
         self.suspended = false;
         if !open {
             self.settings.save();
-            // Die Auswahl für den Fokus-Modus kann sich geändert haben.
-            if self.focus.is_some() {
-                self.focus = Some(self.focus_screens());
-            }
         }
         self.monitor_check = Instant::now();
         self.redraw_overlays();
@@ -1571,6 +1596,13 @@ impl App {
     }
 
     fn key(&mut self, event_loop: &ActiveEventLoop, key: &Key, repeat: bool) {
+        // Im Fokus-Modus ist das Fenster weg; eine Taste auf Schwarz soll nichts Unsichtbares tun.
+        if self.focus.is_some() {
+            if matches!(key, Key::Named(NamedKey::Escape)) {
+                self.apply(event_loop, Action::EndFocus);
+            }
+            return;
+        }
         if self.address.is_some() {
             if matches!(key, Key::Named(NamedKey::Escape)) {
                 self.apply(event_loop, Action::CloseAddress);
@@ -1608,7 +1640,6 @@ impl App {
             Key::Named(NamedKey::Space) if !repeat => Action::TogglePause,
             Key::Named(NamedKey::Escape) if self.settings_open => Action::CloseSettings,
             Key::Named(NamedKey::Escape) if self.fullscreen => Action::ToggleFullscreen,
-            Key::Named(NamedKey::Escape) if self.focus.is_some() => Action::EndFocus,
             Key::Named(NamedKey::ArrowLeft) => Action::Seek(self.player.time_ms() - 5_000),
             Key::Named(NamedKey::ArrowRight) => Action::Seek(self.player.time_ms() + 5_000),
             // Mit einer Liste wird wie beim Fernseher umgeschaltet.
@@ -1641,6 +1672,9 @@ impl App {
     fn tick(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
 
+        if let Some(tray) = &self.tray {
+            tray.set_available(!self.playing());
+        }
         if self.focus_check.is_some_and(|t| now >= t) {
             self.focus_check = None;
             let ours = self.window().is_some_and(|w| w.has_focus())
@@ -1787,6 +1821,8 @@ impl ApplicationHandler<UserEvent> for App {
             eprintln!("monitor {}: Windows {:?}, arranged {:?}", m.number, m.real, m.placed);
         }
 
+        // Mit `--focus` und ohne Film erscheint das Fenster gar nicht erst.
+        let focus = std::mem::take(&mut self.options.focus) && self.options.file.is_none();
         if let Some(file) = self.options.file.take() {
             self.open(file);
         }
@@ -1802,13 +1838,13 @@ impl ApplicationHandler<UserEvent> for App {
             gpu.resize(&mut main.surface, size.width, size.height);
         }
         self.render_main(event_loop);
-        if let Some(window) = self.window() {
+        if let Some(window) = self.window().filter(|_| !focus) {
             window.set_visible(true);
         }
         self.redraw_main();
         self.set_taskbar_menu();
         self.add_tray();
-        if std::mem::take(&mut self.options.focus) {
+        if focus {
             self.toggle_focus();
         }
     }
@@ -1858,9 +1894,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::ToggleFocus | UserEvent::Tray(TrayEvent::ToggleFocus) => self.toggle_focus(),
             UserEvent::Tray(TrayEvent::Show) => {
-                if let Some(window) = self.window() {
-                    window.set_minimized(false);
-                    window.focus_window();
+                if self.focus.is_some() {
+                    self.toggle_focus();
+                } else {
+                    self.show_player();
                 }
             }
             UserEvent::Tray(TrayEvent::Quit) => self.quit(event_loop),

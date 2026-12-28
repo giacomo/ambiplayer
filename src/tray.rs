@@ -11,7 +11,7 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     GetCursorPos, GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MF_CHECKED,
-    MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
+    MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
     SM_CYSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TrackPopupMenu, WM_APP, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
 };
@@ -39,6 +39,8 @@ struct State {
     handler: Box<dyn Fn(TrayEvent)>,
     labels: Labels,
     focus_on: bool,
+    /// Während etwas läuft, gibt es den Fokus-Modus nicht.
+    available: bool,
     /// Nach einem Doppelklick schaltet das zweite Loslassen nicht noch einmal.
     skip_release: bool,
     icon: HICON,
@@ -101,6 +103,7 @@ impl Tray {
                 handler: Box::new(handler),
                 labels,
                 focus_on: false,
+                available: true,
                 skip_release: false,
                 icon,
                 taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
@@ -117,6 +120,14 @@ impl Tray {
         STATE.with_borrow_mut(|s| {
             if let Some(s) = s {
                 s.focus_on = on;
+            }
+        });
+    }
+
+    pub fn set_available(&self, available: bool) {
+        STATE.with_borrow_mut(|s| {
+            if let Some(s) = s {
+                s.available = available;
             }
         });
     }
@@ -170,15 +181,14 @@ fn emit(event: TrayEvent) {
 /// Zeigt das Menü am Mauszeiger und wartet auf die Wahl.
 fn menu(window: HWND) {
     // Nichts geliehen halten: Während das Menü offen ist, kommen weitere Nachrichten an.
-    let Some((labels, on)) = STATE.with_borrow(|s| s.as_ref().map(|s| (s.labels, s.focus_on)))
-    else {
-        return;
-    };
+    let state = STATE.with_borrow(|s| s.as_ref().map(|s| (s.labels, s.focus_on, s.available)));
+    let Some((labels, on, available)) = state else { return };
     // SAFETY: das Menü wird hier angelegt und wieder zerstört.
     let chosen = unsafe {
         let menu = CreatePopupMenu();
         let checked = if on { MF_CHECKED } else { 0 };
-        AppendMenuW(menu, MF_STRING | checked, 1, wide(labels.focus).as_ptr());
+        let grayed = if available || on { 0 } else { MF_GRAYED };
+        AppendMenuW(menu, MF_STRING | checked | grayed, 1, wide(labels.focus).as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(menu, MF_STRING, 2, wide(labels.show).as_ptr());
         AppendMenuW(menu, MF_STRING, 3, wide(labels.quit).as_ptr());
