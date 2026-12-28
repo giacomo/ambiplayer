@@ -14,6 +14,9 @@ use crate::vlc::{Player, State};
 
 pub enum Action {
     Open,
+    SelectMonitor(String),
+    /// Lichteinstellung eines Bildschirms.
+    Tune(String, crate::layout::Tuning),
     TogglePause,
     Stop,
     Seek(i64),

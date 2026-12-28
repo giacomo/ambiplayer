@@ -1,12 +1,14 @@
 //! Einstellungsbildschirm: Monitore anordnen und Licht einstellen.
 
+use std::collections::BTreeMap;
+
 use egui::{
     Align2, Color32, FontId, Frame, Margin, Panel, Pos2, Rect, Sense, Slider, Stroke, StrokeKind, Ui,
     Vec2, pos2, vec2,
 };
 
 use crate::i18n::Language;
-use crate::layout::{Monitor, Others};
+use crate::layout::{Monitor, Others, Side, Tuning};
 use crate::ui::{Action, level_slider, others_name};
 
 pub struct SettingsView<'a> {
@@ -20,6 +22,9 @@ pub struct SettingsView<'a> {
     pub cinema_level: f32,
     pub brightness: f32,
     pub reach: f32,
+    /// Kennung des angeklickten Bildschirms.
+    pub selected: Option<&'a str>,
+    pub tuning: &'a BTreeMap<String, Tuning>,
 }
 
 /// Abbildung Desktop -> Zeichenfläche. Bleibt während des Ziehens eingefroren.
@@ -95,6 +100,7 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, canvas: &mut Option<Canvas>, actio
                 actions.push(Action::Preview(preview));
             }
         });
+        ui.horizontal(|ui| screen_row(ui, view, actions));
         ui.horizontal(|ui| {
             if ui.button(t.reset_layout).clicked() {
                 *canvas = None;
@@ -127,7 +133,12 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, canvas: &mut Option<Canvas>, actio
 
     for (i, m) in view.monitors.iter().enumerate() {
         let rect = map.to_screen(m);
-        let response = ui.interact(rect, ui.scope_id().with(("monitor", &m.id)), Sense::drag());
+        let id = ui.scope_id().with(("monitor", &m.id));
+        let response = ui.interact(rect, id, Sense::drag());
+        // Ein reines Ziehfeld beginnt schon beim Drücken, das zählt auch als Anklicken.
+        if response.drag_started() {
+            actions.push(Action::SelectMonitor(m.id.clone()));
+        }
         if response.dragged() && response.drag_delta() != Vec2::ZERO {
             let delta = response.drag_delta() / map.scale;
             actions.push(Action::MoveMonitor(i, m.placed.x + delta.x, m.placed.y + delta.y));
@@ -147,13 +158,13 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, canvas: &mut Option<Canvas>, actio
             Color32::from_rgb(48, 48, 58)
         };
         let painter = ui.painter();
-        painter.rect(
-            rect.shrink(1.0),
-            4.0,
-            fill,
-            Stroke::new(1.5, Color32::from_gray(170)),
-            StrokeKind::Inside,
-        );
+        let selected = view.selected == Some(m.id.as_str());
+        let border = if selected {
+            Stroke::new(3.0, Color32::from_rgb(255, 196, 60))
+        } else {
+            Stroke::new(1.5, Color32::from_gray(170))
+        };
+        painter.rect(rect.shrink(1.0), 4.0, fill, border, StrokeKind::Inside);
         let size = (rect.height() * 0.4).clamp(12.0, 46.0);
         painter.text(
             rect.center() - vec2(0.0, size * 0.2),
@@ -165,6 +176,8 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, canvas: &mut Option<Canvas>, actio
         let mut info = format!("{}×{}", m.real.w, m.real.h);
         if is_video {
             info += " · Video";
+        } else if let Some(tuning) = view.tuning.get(&m.id) {
+            info += &format!(" · {:.0} %", tuning.strength * 100.0);
         }
         painter.text(
             rect.center() + vec2(0.0, size * 0.55),
@@ -173,6 +186,52 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, canvas: &mut Option<Canvas>, actio
             FontId::proportional((size * 0.35).clamp(9.0, 14.0)),
             Color32::from_gray(220),
         );
+    }
+}
+
+/// Lichteinstellung des angeklickten Bildschirms.
+fn screen_row(ui: &mut Ui, view: &SettingsView, actions: &mut Vec<Action>) {
+    let t = view.language.texts();
+    let selected = view.selected.and_then(|id| view.monitors.iter().position(|m| m.id == id));
+    let Some(index) = selected else {
+        ui.label(t.screen_pick);
+        return;
+    };
+    let monitor = &view.monitors[index];
+    ui.strong(format!("{} {}", t.monitor, monitor.number));
+    if view.video == Some(index) {
+        ui.label(t.screen_is_video);
+        return;
+    }
+    let mut tuning = view.tuning.get(&monitor.id).copied().unwrap_or_default();
+    let before = tuning;
+    ui.add_space(12.0);
+    let mut percent = (tuning.strength * 100.0).round();
+    let slider = Slider::new(&mut percent, 0.0..=200.0).integer().suffix(" %").text(t.screen_strength);
+    if ui.add(slider).changed() {
+        tuning.strength = percent / 100.0;
+    }
+    ui.add_space(12.0);
+    ui.label(t.light_from).on_hover_text(t.light_from_hint);
+    for side in Side::ALL {
+        let name = match side {
+            Side::Auto => t.side_auto,
+            Side::Left => t.side_left,
+            Side::Top => t.side_top,
+            Side::Right => t.side_right,
+            Side::Bottom => t.side_bottom,
+        };
+        if ui.selectable_label(tuning.from == side, name).clicked() {
+            tuning.from = side;
+        }
+    }
+    ui.add_space(12.0);
+    let changed = tuning != Tuning::default();
+    if ui.add_enabled(changed, egui::Button::new(t.screen_reset)).clicked() {
+        tuning = Tuning::default();
+    }
+    if tuning != before {
+        actions.push(Action::Tune(monitor.id.clone(), tuning));
     }
 }
 
@@ -202,6 +261,8 @@ mod tests {
             cinema_level: 0.5,
             brightness: 1.0,
             reach: 0.6,
+            selected: None,
+            tuning: &BTreeMap::new(),
         };
         let context = egui::Context::default();
         let mut canvas = None;
@@ -232,7 +293,8 @@ mod tests {
         let from = map.to_screen(&monitors[1]).center();
         let to = from + vec2(60.0, 40.0);
         frame(vec![Event::PointerMoved(from)], &mut canvas);
-        frame(vec![button(from, true)], &mut canvas);
+        let pressed = frame(vec![button(from, true)], &mut canvas);
+        assert!(pressed.iter().any(|a| matches!(a, Action::SelectMonitor(id) if id == "4")));
         let moved = frame(vec![Event::PointerMoved(to)], &mut canvas);
         let dropped = frame(vec![button(to, false)], &mut canvas);
 

@@ -67,6 +67,63 @@ impl Others {
     }
 }
 
+/// Von welcher Kante des Films ein Bildschirm sein Licht bekommt.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Side {
+    /// So, wie er in der Anordnung steht.
+    #[default]
+    Auto,
+    Left,
+    Top,
+    Right,
+    Bottom,
+}
+
+impl Side {
+    pub const ALL: [Side; 5] = [Side::Auto, Side::Left, Side::Top, Side::Right, Side::Bottom];
+
+    fn code(self) -> &'static str {
+        match self {
+            Side::Auto => "auto",
+            Side::Left => "left",
+            Side::Top => "top",
+            Side::Right => "right",
+            Side::Bottom => "bottom",
+        }
+    }
+
+    fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.code() == code)
+    }
+
+    /// Wo der Bildschirm für das Licht steht: bei einer festen Seite bündig neben `picture`.
+    pub fn place(self, screen: Rect, picture: Rect) -> Rect {
+        let x = picture.x + (picture.w - screen.w) * 0.5;
+        let y = picture.y + (picture.h - screen.h) * 0.5;
+        match self {
+            Side::Auto => screen,
+            Side::Left => Rect { x: picture.x - screen.w, y, ..screen },
+            Side::Right => Rect { x: picture.x + picture.w, y, ..screen },
+            Side::Top => Rect { x, y: picture.y - screen.h, ..screen },
+            Side::Bottom => Rect { x, y: picture.y + picture.h, ..screen },
+        }
+    }
+}
+
+/// Eigene Lichteinstellung eines Bildschirms.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Tuning {
+    /// Anteil an der allgemeinen Helligkeit, 0 bis 2.
+    pub strength: f32,
+    pub from: Side,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self { strength: 1.0, from: Side::Auto }
+    }
+}
+
 /// Wie ein über mehrere Bildschirme verteiltes Bild eingepasst wird.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Fit {
@@ -119,6 +176,8 @@ pub struct Settings {
     pub zoom: f32,
     /// Gespeicherte Positionen je Hardware-Kennung.
     pub positions: BTreeMap<String, (f32, f32)>,
+    /// Abweichende Lichteinstellungen je Hardware-Kennung.
+    pub tuning: BTreeMap<String, Tuning>,
 }
 
 impl Default for Settings {
@@ -138,6 +197,7 @@ impl Default for Settings {
             channel: String::new(),
             zoom: 1.0,
             positions: BTreeMap::new(),
+            tuning: BTreeMap::new(),
         }
     }
 }
@@ -206,6 +266,17 @@ impl Settings {
                         s.positions.insert(id.to_owned(), (x, y));
                     }
                 }
+                "light" => {
+                    let mut parts = value.split('\t');
+                    let id = parts.next().unwrap_or_default();
+                    let strength = parts.next().and_then(|v| v.parse::<f32>().ok());
+                    let from = parts.next().and_then(|v| Side::from_code(v.trim()));
+                    if let (false, Some(strength), Some(from)) = (id.is_empty(), strength, from)
+                        && strength.is_finite()
+                    {
+                        s.set_tuning(id, Tuning { strength: strength.clamp(0.0, 2.0), from });
+                    }
+                }
                 _ => {}
             }
         }
@@ -240,7 +311,23 @@ impl Settings {
         for (id, (x, y)) in &self.positions {
             out += &format!("monitor={id}\t{x}\t{y}\n");
         }
+        for (id, t) in &self.tuning {
+            out += &format!("light={id}\t{}\t{}\n", t.strength, t.from.code());
+        }
         out
+    }
+
+    pub fn tuning(&self, id: &str) -> Tuning {
+        self.tuning.get(id).copied().unwrap_or_default()
+    }
+
+    /// Die Voreinstellung wird nicht gespeichert.
+    pub fn set_tuning(&mut self, id: &str, tuning: Tuning) {
+        if tuning == Tuning::default() {
+            self.tuning.remove(id);
+        } else {
+            self.tuning.insert(id.to_owned(), tuning);
+        }
     }
 
     /// Baut aus den Windows-Angaben die Monitorliste.
@@ -401,6 +488,30 @@ mod tests {
         assert_eq!(back.cinema_level, 0.25);
         assert_eq!((back.address, back.channel), (s.address, s.channel));
         assert_eq!(back.language, Language::German);
+    }
+
+    #[test]
+    fn light_per_screen_is_saved_and_the_default_is_not() {
+        let mut s = Settings::default();
+        let id = r"\\?\DISPLAY#ABC#1&2";
+        s.set_tuning(id, Tuning { strength: 0.4, from: Side::Bottom });
+        s.set_tuning("other", Tuning::default());
+        let back = Settings::parse(&s.serialize());
+        assert_eq!(back.tuning(id), Tuning { strength: 0.4, from: Side::Bottom });
+        assert_eq!(back.tuning.len(), 1);
+        s.set_tuning(id, Tuning::default());
+        assert!(!s.serialize().contains("light="));
+    }
+
+    #[test]
+    fn a_fixed_side_puts_the_screen_next_to_the_picture() {
+        let screen = Rect { x: 9000.0, y: 9000.0, w: 1280.0, h: 400.0 };
+        assert_eq!(Side::Auto.place(screen, MAIN), screen);
+        let below = Side::Bottom.place(screen, MAIN);
+        assert_eq!((below.x, below.y), (1280.0, 2160.0));
+        let left = Side::Left.place(screen, MAIN);
+        assert_eq!((left.x, left.y), (-1280.0, 880.0));
+        assert_eq!(MAIN.sides_towards(left), [true, false, false, false]);
     }
 
     #[test]

@@ -167,7 +167,9 @@ Windows' idea of your display layout often differs from how the screens really s
 other's edges. Nothing changes in Windows itself.
 
 The same screen offers sliders for the brightness and reach of the light, the mode of the other
-screens and the choice of language. Settings are saved to `%APPDATA%\AmbiPlayer\settings.txt`. Set the environment variable
+screens and the choice of language. Click a monitor there to tune it on its own: **Light
+strength** (relative to the general brightness, 0 % leaves it dark) and **Light from**, the edge
+of the film it takes its colours from. *Auto* follows the arrangement. Settings are saved to `%APPDATA%\AmbiPlayer\settings.txt`. Set the environment variable
 `AMBIPLAYER_CONFIG` to use a different file.
 
 ## How it works

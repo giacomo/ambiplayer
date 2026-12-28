@@ -161,6 +161,8 @@ pub struct App {
     preview: bool,
     test_light: LightMap,
     canvas: Option<Canvas>,
+    /// Im Einstellungsbildschirm ausgewählter Bildschirm.
+    selected: Option<String>,
     /// Ausschnitt des verteilten Bilds im Hauptfenster.
     main_slot: Option<AmbientSlot>,
     volume: i32,
@@ -255,6 +257,7 @@ impl App {
             preview: true,
             test_light: LightMap::test_pattern(),
             canvas: None,
+            selected: None,
             main_slot: None,
             volume: 100,
             enforce_volume_until: now,
@@ -800,6 +803,11 @@ impl App {
         self.settings.brightness / (1.0 + gap / 3000.0)
     }
 
+    /// Wo ein Bildschirm für das Licht steht.
+    fn light_place(&self, monitor: &Monitor, src: Rect) -> Rect {
+        self.settings.tuning(&monitor.id).from.place(monitor.placed, src)
+    }
+
     /// Je Seite des Videobildschirms: wie hell der dort beleuchtete Bildschirm ist, sonst 0.
     fn lit_neighbours(&self) -> [f32; 4] {
         let mut sides = [0.0f32; 4];
@@ -898,7 +906,8 @@ impl App {
     /// Helligkeit eines Nebenbildschirms. Schließt er an einen Balken an, folgt er dem
     /// Regler dafür, damit das Licht ohne Stufe durchläuft.
     fn screen_strength(&self, monitor: &Monitor, src: Rect) -> f32 {
-        let strength = self.strength(monitor.placed.distance(src));
+        let strength = self.strength(self.light_place(monitor, src).distance(src))
+            * self.settings.tuning(&monitor.id).strength;
         let video = self.video_monitor().and_then(|i| self.monitors.get(i));
         let at_bar = self.cinema_on()
             && video.is_some_and(|v| {
@@ -950,7 +959,7 @@ impl App {
 
         let light = if self.settings_open { &self.test_light } else { &self.light };
         let Some((src, window)) = self.light_source(light) else { return };
-        let m = monitor.placed;
+        let m = self.light_place(monitor, src);
         let gap = m.distance(src);
         let uniform = AmbientUniform {
             origin: [m.x, m.y],
@@ -1193,6 +1202,8 @@ impl App {
             cinema_level: self.settings.cinema_level,
             brightness: self.settings.brightness,
             reach: self.settings.reach,
+            selected: self.selected.as_deref(),
+            tuning: &self.settings.tuning,
         });
         let canvas = &mut self.canvas;
         let (list, browser) = (self.playlist.as_ref(), &mut self.browser);
@@ -1382,6 +1393,11 @@ impl App {
                 self.redraw_overlays();
             }
             Action::ResetLayout => self.reset_layout(),
+            Action::SelectMonitor(id) => self.selected = Some(id),
+            Action::Tune(id, tuning) => {
+                self.settings.set_tuning(&id, tuning);
+                self.redraw_overlays();
+            }
             Action::MoveMonitor(i, x, y) => self.move_monitor(i, x, y),
             Action::DropMonitor(i, threshold) => self.drop_monitor(i, threshold),
             Action::AudioTrack(id) => self.player.set_audio_track(id),
@@ -1601,7 +1617,9 @@ impl ApplicationHandler<UserEvent> for App {
             .with_theme(Some(Theme::Dark))
             .with_window_icon(app_icon(32))
             .with_taskbar_icon(app_icon(256))
-            .with_inner_size(LogicalSize::new(1280.0, 740.0));
+            .with_inner_size(LogicalSize::new(1280.0, 740.0))
+            // Erst zeigen, wenn das erste Bild steht: Ein leeres Fenster ist unter Windows weiß.
+            .with_visible(false);
         let result = event_loop
             .create_window(attributes)
             .map_err(|e| e.to_string())
@@ -1651,6 +1669,15 @@ impl ApplicationHandler<UserEvent> for App {
         }
         if self.options.settings {
             self.open_settings(true);
+        }
+        // Im Vollbild ist das Fenster schon größer als beim Anlegen.
+        if let (Some(gpu), Some(main)) = (&self.gpu, &mut self.main) {
+            let size = main.surface.window.inner_size();
+            gpu.resize(&mut main.surface, size.width, size.height);
+        }
+        self.render_main(event_loop);
+        if let Some(window) = self.window() {
+            window.set_visible(true);
         }
         self.redraw_main();
     }
@@ -1730,6 +1757,13 @@ impl ApplicationHandler<UserEvent> for App {
         match event {
             WindowEvent::CloseRequested => {
                 if is_main {
+                    // Zuerst verstecken: Beim Abbauen wären die Fenster sonst kurz weiß.
+                    for o in &self.overlays {
+                        o.surface.window.set_visible(false);
+                    }
+                    if let Some(window) = self.window() {
+                        window.set_visible(false);
+                    }
                     self.player.stop();
                     self.overlays.clear();
                     event_loop.exit();
