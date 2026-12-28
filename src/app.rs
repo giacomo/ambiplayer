@@ -1,11 +1,13 @@
 //! Fenster, Eingaben und Ablaufsteuerung.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
@@ -16,6 +18,7 @@ use winit::platform::windows::{
 use winit::window::{Fullscreen, Icon, Theme, Window, WindowId, WindowLevel};
 
 use crate::ambient::{Crop, LightMap, Rect, panorama_warp, perfect_picture, span_picture};
+use crate::tray::{Labels, Tray, TrayEvent};
 use crate::gpu::{AmbientSlot, AmbientUniform, Gpu, Surface, begin_black_pass};
 use crate::guide::{self, Guide};
 use crate::i18n::Texts;
@@ -52,6 +55,10 @@ pub enum UserEvent {
     Logo(String, Option<egui::ColorImage>),
     /// Was VLC für den Start mit dieser Nummer abspielen soll.
     Prepared(u64, String),
+    /// Aus dem Menü der Taskleiste.
+    ToggleFocus,
+    /// Vom Symbol neben der Uhr.
+    Tray(TrayEvent),
 }
 
 #[derive(Default)]
@@ -60,6 +67,8 @@ pub struct Options {
     pub fullscreen: bool,
     pub muted: bool,
     pub settings: bool,
+    /// Gleich im Fokus-Modus starten.
+    pub focus: bool,
 }
 
 struct Main {
@@ -93,6 +102,8 @@ enum Kind {
     Black,
     /// Einen Teil des Films.
     Film,
+    /// Schwarz im Fokus-Modus, auch ohne Vollbild.
+    Focus,
 }
 
 /// Das in die EXE eingebettete Icon (Nummer 1, siehe build.rs).
@@ -161,6 +172,10 @@ pub struct App {
     preview: bool,
     test_light: LightMap,
     canvas: Option<Canvas>,
+    /// Symbol neben der Uhr.
+    tray: Option<Tray>,
+    /// Fokus-Modus: welche Bildschirme gerade schwarz sind.
+    focus: Option<BTreeSet<String>>,
     /// Im Einstellungsbildschirm ausgewählter Bildschirm.
     selected: Option<String>,
     /// Ausschnitt des verteilten Bilds im Hauptfenster.
@@ -258,6 +273,8 @@ impl App {
             test_light: LightMap::test_pattern(),
             canvas: None,
             selected: None,
+            tray: None,
+            focus: None,
             main_slot: None,
             volume: 100,
             enforce_volume_until: now,
@@ -565,51 +582,78 @@ impl App {
         let Some(window) = self.window().cloned() else { return };
         let handles = self.refresh_monitors(event_loop);
 
-        let wanted: Vec<(&MonitorHandle, Kind)> = match window.current_monitor() {
-            Some(video) if !self.suspended => handles
-                .iter()
+        let video = window.current_monitor().map(|m| m.position());
+        let wanted: Vec<(&MonitorHandle, Kind)> = handles
+            .iter()
+            .filter_map(|h| {
+                let real = monitor_rect(h);
+                let monitor = self.monitors.iter().find(|m| m.real == real)?;
                 // Gespiegelte Bildschirme liegen an derselben Position.
-                .filter(|h| h.position() != video.position())
-                .filter_map(|h| {
-                    let real = monitor_rect(h);
-                    let monitor = self.monitors.iter().find(|m| m.real == real)?;
-                    let kind = if self.settings_open {
-                        self.preview.then_some(Kind::Light)
-                    } else if !self.fullscreen {
-                        None
-                    } else if self.spanned(&monitor.id) {
-                        Some(Kind::Film)
-                    } else {
-                        match self.settings.others {
-                            Others::Ambilight => Some(Kind::Light),
-                            Others::Black => Some(Kind::Black),
-                            Others::Off => None,
-                        }
-                    };
-                    kind.map(|kind| (h, kind))
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        let same_screens = wanted.len() == self.overlays.len()
-            && wanted.iter().zip(&self.overlays).all(|((h, _), o)| monitor_rect(h) == o.real);
-        if same_screens {
-            // Nur die Art wechselt: Fenster behalten, neu zeichnen.
-            let mut changed = false;
-            for ((_, kind), o) in wanted.iter().zip(&mut self.overlays) {
-                changed |= o.kind != *kind;
-                o.kind = *kind;
+                let is_video = video == Some(h.position());
+                // Der Fokus-Modus gilt auch, wenn ein anderes Programm vorne ist. Nur das
+                // Vollbild des Films lässt er frei, und in den Einstellungen pausiert er.
+                let dark = self.focus.as_ref().is_some_and(|f| f.contains(&monitor.id));
+                if dark && !self.settings_open && !(is_video && self.fullscreen) {
+                    return Some((h, Kind::Focus));
+                }
+                if is_video || video.is_none() || self.suspended {
+                    return None;
+                }
+                let kind = if self.settings_open {
+                    self.preview.then_some(Kind::Light)
+                } else if !self.fullscreen {
+                    None
+                } else if self.spanned(&monitor.id) {
+                    Some(Kind::Film)
+                } else {
+                    match self.settings.others {
+                        Others::Ambilight => Some(Kind::Light),
+                        Others::Black => Some(Kind::Black),
+                        Others::Off => None,
+                    }
+                };
+                kind.map(|kind| (h, kind))
+            })
+            .collect();
+
+        let before = self.overlays.len();
+        self.overlays.retain(|o| {
+            let keep = wanted.iter().any(|(h, _)| monitor_rect(h) == o.real);
+            // Erst verstecken: Beim Abbauen wäre das Fenster sonst kurz weiß.
+            if !keep {
+                o.surface.window.set_visible(false);
             }
-            if changed {
-                self.redraw_overlays();
-                self.redraw_main();
+            keep
+        });
+        let mut changed = self.overlays.len() != before;
+        let mut missing = Vec::new();
+        for (handle, kind) in wanted {
+            let real = monitor_rect(handle);
+            match self.overlays.iter_mut().find(|o| o.real == real) {
+                // Nur die Art wechselt: Fenster behalten, neu zeichnen.
+                Some(o) => {
+                    changed |= o.kind != kind;
+                    o.kind = kind;
+                }
+                None => missing.push((handle, kind)),
             }
+        }
+        if changed {
+            self.redraw_overlays();
+            self.redraw_main();
+        }
+        if missing.is_empty() {
             return;
         }
 
-        self.overlays.clear();
+        // Neues Licht blendet aus dem Schwarzen ein.
+        if missing.iter().any(|(_, kind)| *kind != Kind::Focus) {
+            self.overlays_since = Instant::now();
+        }
+        let first_new = self.overlays.len();
+        let typing_in = crate::platform::foreground_window();
         let Some(gpu) = &self.gpu else { return };
-        for (handle, kind) in wanted {
+        for (handle, kind) in missing {
             let real = monitor_rect(handle);
             let Some(monitor) = self.monitors.iter().find(|m| m.real == real) else { continue };
             let attributes = Window::default_attributes()
@@ -619,7 +663,9 @@ impl App {
                 .with_inner_size(handle.size())
                 .with_fullscreen(Some(Fullscreen::Borderless(Some(handle.clone()))))
                 .with_skip_taskbar(true)
-                .with_active(false);
+                .with_active(false)
+                // Wie beim Hauptfenster: erst gezeichnet zeigen, sonst blitzt es weiß auf.
+                .with_visible(false);
             let surface = event_loop
                 .create_window(attributes)
                 .map_err(|e| e.to_string())
@@ -641,14 +687,65 @@ impl App {
                 Err(e) => eprintln!("ambilight window failed: {e}"),
             }
         }
-        self.overlays_since = Instant::now();
         self.apply_cursor();
-        for i in 0..self.overlays.len() {
+        for i in first_new..self.overlays.len() {
             self.render_overlay(i);
+            self.overlays[i].surface.window.set_visible(true);
         }
-        if !self.overlays.is_empty() {
+        // Die neuen Fenster nehmen sich sonst die Tastatur.
+        if self.fullscreen || self.settings_open {
             window.focus_window();
+        } else {
+            // Im Fokus-Modus arbeitet man in einem anderen Programm, dem bleibt sie.
+            crate::platform::give_focus(typing_in);
         }
+    }
+
+    fn toggle_focus(&mut self) {
+        self.focus = match self.focus {
+            Some(_) => None,
+            None => Some(self.focus_screens()),
+        };
+        if let Some(tray) = &self.tray {
+            tray.set_focus(self.focus.is_some());
+        }
+        self.monitor_check = Instant::now();
+        self.next_tick = Instant::now();
+    }
+
+    fn focus_screens(&self) -> BTreeSet<String> {
+        let player = self.video_monitor().and_then(|i| self.monitors.get(i)).map(|m| m.id.as_str());
+        self.settings.focus_screens(&self.monitors, player)
+    }
+
+    fn tray_labels(&self) -> Labels {
+        let t = self.texts();
+        Labels { tip: t.tray_tip, focus: t.focus_mode, show: t.show_player, quit: t.quit }
+    }
+
+    fn add_tray(&mut self) {
+        let proxy = self.proxy.clone();
+        self.tray = Tray::new(self.tray_labels(), move |event| {
+            let _ = proxy.send_event(UserEvent::Tray(event));
+        });
+    }
+
+    fn quit(&mut self, event_loop: &ActiveEventLoop) {
+        // Zuerst verstecken: Beim Abbauen wären die Fenster sonst kurz weiß.
+        for o in &self.overlays {
+            o.surface.window.set_visible(false);
+        }
+        if let Some(window) = self.window() {
+            window.set_visible(false);
+        }
+        self.player.stop();
+        self.overlays.clear();
+        event_loop.exit();
+    }
+
+    /// Schreibt den Eintrag im Menü der Taskleiste in der eingestellten Sprache.
+    fn set_taskbar_menu(&self) {
+        crate::taskbar::set_task(self.texts().focus_task, "--focus");
     }
 
     fn open_settings(&mut self, open: bool) {
@@ -662,6 +759,10 @@ impl App {
         self.suspended = false;
         if !open {
             self.settings.save();
+            // Die Auswahl für den Fokus-Modus kann sich geändert haben.
+            if self.focus.is_some() {
+                self.focus = Some(self.focus_screens());
+            }
         }
         self.monitor_check = Instant::now();
         self.redraw_overlays();
@@ -1204,6 +1305,7 @@ impl App {
             reach: self.settings.reach,
             selected: self.selected.as_deref(),
             tuning: &self.settings.tuning,
+            focus: &self.settings.focus,
         });
         let canvas = &mut self.canvas;
         let (list, browser) = (self.playlist.as_ref(), &mut self.browser);
@@ -1376,6 +1478,10 @@ impl App {
             Action::Language(language) => {
                 self.settings.language = language;
                 self.settings.save();
+                self.set_taskbar_menu();
+                if let Some(tray) = &self.tray {
+                    tray.set_labels(self.tray_labels());
+                }
                 // A message in the old language would be confusing.
                 self.error = None;
             }
@@ -1394,6 +1500,17 @@ impl App {
             }
             Action::ResetLayout => self.reset_layout(),
             Action::SelectMonitor(id) => self.selected = Some(id),
+            Action::EndFocus => {
+                if self.focus.is_some() {
+                    self.toggle_focus();
+                }
+            }
+            Action::FocusScreen(id) => {
+                if !self.settings.focus.remove(&id) {
+                    self.settings.focus.insert(id);
+                }
+                self.settings.save();
+            }
             Action::Tune(id, tuning) => {
                 self.settings.set_tuning(&id, tuning);
                 self.redraw_overlays();
@@ -1491,6 +1608,7 @@ impl App {
             Key::Named(NamedKey::Space) if !repeat => Action::TogglePause,
             Key::Named(NamedKey::Escape) if self.settings_open => Action::CloseSettings,
             Key::Named(NamedKey::Escape) if self.fullscreen => Action::ToggleFullscreen,
+            Key::Named(NamedKey::Escape) if self.focus.is_some() => Action::EndFocus,
             Key::Named(NamedKey::ArrowLeft) => Action::Seek(self.player.time_ms() - 5_000),
             Key::Named(NamedKey::ArrowRight) => Action::Seek(self.player.time_ms() + 5_000),
             // Mit einer Liste wird wie beim Fernseher umgeschaltet.
@@ -1535,6 +1653,14 @@ impl App {
         if now >= self.monitor_check {
             self.monitor_check = now + Duration::from_secs(1);
             self.sync_overlays(event_loop);
+            // Meldungen holen die Taskleiste sonst wieder über die schwarzen Bildschirme.
+            for o in self.overlays.iter().filter(|o| o.kind == Kind::Focus) {
+                if let Ok(handle) = o.surface.window.window_handle()
+                    && let RawWindowHandle::Win32(handle) = handle.as_raw()
+                {
+                    crate::platform::keep_on_top(handle.hwnd.get());
+                }
+            }
         }
 
         let state = self.player.state();
@@ -1680,9 +1806,14 @@ impl ApplicationHandler<UserEvent> for App {
             window.set_visible(true);
         }
         self.redraw_main();
+        self.set_taskbar_menu();
+        self.add_tray();
+        if std::mem::take(&mut self.options.focus) {
+            self.toggle_focus();
+        }
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Frame => {
                 let Some(gpu) = &mut self.gpu else { return };
@@ -1725,6 +1856,14 @@ impl ApplicationHandler<UserEvent> for App {
                     self.redraw_main();
                 }
             }
+            UserEvent::ToggleFocus | UserEvent::Tray(TrayEvent::ToggleFocus) => self.toggle_focus(),
+            UserEvent::Tray(TrayEvent::Show) => {
+                if let Some(window) = self.window() {
+                    window.set_minimized(false);
+                    window.focus_window();
+                }
+            }
+            UserEvent::Tray(TrayEvent::Quit) => self.quit(event_loop),
             UserEvent::Picked(file) => {
                 self.dialog_open = false;
                 self.suspended = false;
@@ -1757,16 +1896,7 @@ impl ApplicationHandler<UserEvent> for App {
         match event {
             WindowEvent::CloseRequested => {
                 if is_main {
-                    // Zuerst verstecken: Beim Abbauen wären die Fenster sonst kurz weiß.
-                    for o in &self.overlays {
-                        o.surface.window.set_visible(false);
-                    }
-                    if let Some(window) = self.window() {
-                        window.set_visible(false);
-                    }
-                    self.player.stop();
-                    self.overlays.clear();
-                    event_loop.exit();
+                    self.quit(event_loop);
                 }
             }
             WindowEvent::Resized(size) => {
@@ -1831,6 +1961,16 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 self.last_mouse = Instant::now();
+                // Ein Doppelklick auf einen schwarzen Bildschirm beendet den Fokus-Modus.
+                if overlay.is_some_and(|i| self.overlays[i].kind == Kind::Focus) {
+                    if self.last_click.elapsed() < Duration::from_millis(400) {
+                        self.last_click = Instant::now() - Duration::from_secs(5);
+                        self.toggle_focus();
+                    } else {
+                        self.last_click = Instant::now();
+                    }
+                    return;
+                }
                 let on_video = !is_main
                     || self.window().is_some_and(|w| {
                         let bar = if self.controls_visible() { self.bar_height } else { 0.0 };
@@ -1866,6 +2006,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.player.stop();
+        self.tray = None;
         self.settings.save();
         crate::platform::keep_awake(false);
         self.overlays.clear();

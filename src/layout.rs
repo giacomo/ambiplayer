@@ -161,6 +161,8 @@ pub struct Settings {
     pub span_on: bool,
     /// Kennungen der Bildschirme, die neben dem Videobildschirm das Bild zeigen.
     pub span: BTreeSet<String>,
+    /// Kennungen der Bildschirme, die im Fokus-Modus schwarz werden.
+    pub focus: BTreeSet<String>,
     pub fit: Fit,
     /// Schwarze Balken im Film vor dem Verteilen abschneiden.
     pub crop_bars: bool,
@@ -189,6 +191,7 @@ impl Default for Settings {
             others: Others::default(),
             span_on: false,
             span: BTreeSet::new(),
+            focus: BTreeSet::new(),
             fit: Fit::default(),
             crop_bars: false,
             cinema: false,
@@ -255,6 +258,9 @@ impl Settings {
                 // Written by the version that only had this one mode besides the default.
                 "perfect" if value.trim() == "1" => s.fit = Fit::Perfect,
                 "zoom" => s.zoom = number.unwrap_or(s.zoom).clamp(0.0, 1.0),
+                "focus" => {
+                    s.focus.insert(value.to_owned());
+                }
                 "span" => {
                     s.span.insert(value.to_owned());
                 }
@@ -308,6 +314,9 @@ impl Settings {
         for id in &self.span {
             out += &format!("span={id}\n");
         }
+        for id in &self.focus {
+            out += &format!("focus={id}\n");
+        }
         for (id, (x, y)) in &self.positions {
             out += &format!("monitor={id}\t{x}\t{y}\n");
         }
@@ -315,6 +324,22 @@ impl Settings {
             out += &format!("light={id}\t{}\t{}\n", t.strength, t.from.code());
         }
         out
+    }
+
+    /// Was der Fokus-Modus schwarz macht. Ohne eigene Auswahl alle außer dem Bildschirm mit
+    /// dem Player, und nie alle zusammen.
+    pub fn focus_screens(&self, monitors: &[Monitor], player: Option<&str>) -> BTreeSet<String> {
+        let ids = || monitors.iter().map(|m| m.id.clone());
+        let mut dark: BTreeSet<String> = ids().filter(|id| self.focus.contains(id)).collect();
+        if dark.is_empty() {
+            dark = ids().filter(|id| Some(id.as_str()) != player).collect();
+        }
+        if dark.len() == monitors.len()
+            && let Some(player) = player
+        {
+            dark.remove(player);
+        }
+        dark
     }
 
     pub fn tuning(&self, id: &str) -> Tuning {
@@ -512,6 +537,22 @@ mod tests {
         let left = Side::Left.place(screen, MAIN);
         assert_eq!((left.x, left.y), (-1280.0, 880.0));
         assert_eq!(MAIN.sides_towards(left), [true, false, false, false]);
+    }
+
+    #[test]
+    fn focus_darkens_the_chosen_screens_but_never_all_of_them() {
+        let mut s = Settings::default();
+        let monitors = s.arrange(desk());
+        let dark = |s: &Settings| {
+            s.focus_screens(&monitors, Some("main")).into_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(dark(&s), ["laptop", "strip"]);
+        s.focus.insert("strip".into());
+        s.focus.insert("gone".into());
+        assert_eq!(dark(&s), ["strip"]);
+        assert_eq!(Settings::parse(&s.serialize()).focus, s.focus);
+        s.focus.extend(["main".into(), "laptop".into()]);
+        assert_eq!(dark(&s), ["laptop", "strip"]);
     }
 
     #[test]

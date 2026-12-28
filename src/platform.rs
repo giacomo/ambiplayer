@@ -2,13 +2,20 @@
 
 use std::path::PathBuf;
 
+use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
 use windows_sys::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
 use windows_sys::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
 };
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_RAW_DPI};
-use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent, WaitForSingleObject,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, HWND_TOPMOST, MB_ICONERROR, MB_OK, MessageBoxW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos,
+};
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
@@ -76,6 +83,62 @@ pub fn error_box(message: &str) {
     unsafe {
         MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR)
     };
+}
+
+/// Name des Ereignisses, mit dem ein zweiter Start den Fokus-Modus der laufenden Instanz schaltet.
+const FOCUS_EVENT: &str = "Local\\AmbiPlayer.ToggleFocus";
+
+/// Bittet eine laufende Instanz, den Fokus-Modus zu schalten. `false`, wenn keine läuft.
+pub fn signal_focus() -> bool {
+    let name = wide(FOCUS_EVENT);
+    // SAFETY: `name` ist nullterminiert, der Griff wird nur hier benutzt und geschlossen.
+    unsafe {
+        let event = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
+        if event.is_null() {
+            return false;
+        }
+        let sent = SetEvent(event) != 0;
+        CloseHandle(event);
+        sent
+    }
+}
+
+/// Ruft `toggle` auf, sobald ein weiterer Start darum bittet.
+pub fn on_focus_request(toggle: impl Fn() + Send + 'static) {
+    let name = wide(FOCUS_EVENT);
+    // SAFETY: `name` ist nullterminiert; das Ereignis bleibt bis zum Programmende offen.
+    let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
+    if event.is_null() {
+        return;
+    }
+    let event = event as usize;
+    std::thread::spawn(move || {
+        // SAFETY: der Griff wird nie geschlossen.
+        while unsafe { WaitForSingleObject(event as _, INFINITE) } == WAIT_OBJECT_0 {
+            toggle();
+        }
+    });
+}
+
+/// Holt ein Fenster wieder über die Taskleiste, ohne ihm die Tastatur zu geben.
+pub fn keep_on_top(hwnd: isize) {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    // SAFETY: Windows prüft den Fenstergriff selbst.
+    unsafe { SetWindowPos(hwnd as _, HWND_TOPMOST, 0, 0, 0, 0, flags) };
+}
+
+/// Das Fenster, das gerade die Tastatur hat, auch ein fremdes.
+pub fn foreground_window() -> isize {
+    // SAFETY: liefert nur einen Griff, auch null.
+    unsafe { GetForegroundWindow() as isize }
+}
+
+/// Gibt `hwnd` die Tastatur zurück. Windows erlaubt das nur, solange wir sie gerade selbst haben.
+pub fn give_focus(hwnd: isize) {
+    if hwnd != 0 && hwnd != foreground_window() {
+        // SAFETY: Windows prüft den Fenstergriff selbst.
+        unsafe { SetForegroundWindow(hwnd as _) };
+    }
 }
 
 /// Gibt Warnungen der Grafikbibliotheken auf stderr aus (z. B. `ambiplayer.exe 2> log.txt`).

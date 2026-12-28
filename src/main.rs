@@ -1,6 +1,6 @@
 //! AmbiPlayer: kleiner Videoplayer mit Ambilight auf den übrigen Bildschirmen.
 //!
-//! Aufruf: ambiplayer.exe [Datei oder Adresse] [--fullscreen] [--mute] [--settings]
+//! Aufruf: ambiplayer.exe [Datei oder Adresse] [--fullscreen] [--mute] [--settings] [--focus]
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -16,6 +16,8 @@ mod platform;
 mod playlist;
 mod playlist_ui;
 mod settings_ui;
+mod taskbar;
+mod tray;
 mod ui;
 mod visualizer;
 mod vlc;
@@ -34,8 +36,14 @@ fn main() {
             Some("--fullscreen") => options.fullscreen = true,
             Some("--mute") => options.muted = true,
             Some("--settings") => options.settings = true,
+            Some("--focus") => options.focus = true,
             _ => options.file = Some(arg.into()),
         }
+    }
+
+    // Aus dem Menü der Taskleiste: Läuft der Player schon, schaltet er selbst.
+    if options.focus && platform::signal_focus() {
+        return;
     }
 
     // winit schaltet Windows auf „per monitor DPI aware“: alle Koordinaten sind echte Pixel.
@@ -57,6 +65,10 @@ fn main() {
         }
     };
 
+    let requests = proxy.clone();
+    platform::on_focus_request(move || {
+        let _ = requests.send_event(UserEvent::ToggleFocus);
+    });
     let mut app = App::new(proxy, options, player, settings);
     if let Err(e) = event_loop.run_app(&mut app) {
         platform::error_box(&e.to_string());

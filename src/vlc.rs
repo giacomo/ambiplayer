@@ -450,6 +450,9 @@ impl Player {
 
     pub fn stop(&mut self) {
         unsafe { (self.api.libvlc_media_player_stop)(self.player) };
+        // Ein noch nicht abgeholtes Bild käme sonst nach dem Leeren wieder auf den Schirm und
+        // stünde dort wie bei einer Pause. Nach `stop` liefert VLC keine weiteren.
+        self.shared.front.lock().unwrap().fresh = false;
     }
 
     pub fn time_ms(&self) -> i64 {

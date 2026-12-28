@@ -85,7 +85,7 @@ cargo build --release
 ### Command line
 
 ```
-ambiplayer.exe [FILE or ADDRESS] [--fullscreen] [--mute] [--settings]
+ambiplayer.exe [FILE or ADDRESS] [--fullscreen] [--mute] [--settings] [--focus]
 ```
 
 | Option | Effect |
@@ -93,6 +93,7 @@ ambiplayer.exe [FILE or ADDRESS] [--fullscreen] [--mute] [--settings]
 | `--fullscreen` | Start in fullscreen |
 | `--mute` | Start muted |
 | `--settings` | Open the settings screen on start |
+| `--focus` | Switch focus mode, in the running player if there is one |
 
 ## Controls
 
@@ -171,6 +172,16 @@ screens and the choice of language. Click a monitor there to tune it on its own:
 strength** (relative to the general brightness, 0 % leaves it dark) and **Light from**, the edge
 of the film it takes its colours from. *Auto* follows the arrangement. Settings are saved to `%APPDATA%\AmbiPlayer\settings.txt`. Set the environment variable
 `AMBIPLAYER_CONFIG` to use a different file.
+
+## Focus mode
+
+Click the AmbiPlayer icon next to the clock: the other screens turn completely black, their
+taskbars included, while you keep working in any program on the remaining one. (Windows puts new
+icons behind the **^** arrow at first; drag it next to the clock to keep it in view.) A
+right-click on it offers the same as a menu entry, as does the right-click menu of AmbiPlayer's
+taskbar button. It does not need a film to be playing. Which screens go black is set in the settings screen
+(click a monitor, tick **Black in focus mode**); without any tick, every screen except the
+player's does. Another click switches it off again, and so does a double-click on a black screen.
 
 ## How it works
 

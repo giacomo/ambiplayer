@@ -1,6 +1,6 @@
 //! Einstellungsbildschirm: Monitore anordnen und Licht einstellen.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use egui::{
     Align2, Color32, FontId, Frame, Margin, Panel, Pos2, Rect, Sense, Slider, Stroke, StrokeKind, Ui,
@@ -25,6 +25,8 @@ pub struct SettingsView<'a> {
     /// Kennung des angeklickten Bildschirms.
     pub selected: Option<&'a str>,
     pub tuning: &'a BTreeMap<String, Tuning>,
+    /// Bildschirme, die im Fokus-Modus schwarz werden.
+    pub focus: &'a BTreeSet<String>,
 }
 
 /// Abbildung Desktop -> Zeichenfläche. Bleibt während des Ziehens eingefroren.
@@ -179,6 +181,9 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, canvas: &mut Option<Canvas>, actio
         } else if let Some(tuning) = view.tuning.get(&m.id) {
             info += &format!(" · {:.0} %", tuning.strength * 100.0);
         }
+        if view.focus.contains(&m.id) {
+            info += &format!(" · {}", t.focus_mark);
+        }
         painter.text(
             rect.center() + vec2(0.0, size * 0.55),
             Align2::CENTER_CENTER,
@@ -199,6 +204,12 @@ fn screen_row(ui: &mut Ui, view: &SettingsView, actions: &mut Vec<Action>) {
     };
     let monitor = &view.monitors[index];
     ui.strong(format!("{} {}", t.monitor, monitor.number));
+    ui.add_space(12.0);
+    let mut dark = view.focus.contains(&monitor.id);
+    if ui.checkbox(&mut dark, t.focus_screen).on_hover_text(t.focus_hint).changed() {
+        actions.push(Action::FocusScreen(monitor.id.clone()));
+    }
+    ui.add_space(12.0);
     if view.video == Some(index) {
         ui.label(t.screen_is_video);
         return;
@@ -263,6 +274,7 @@ mod tests {
             reach: 0.6,
             selected: None,
             tuning: &BTreeMap::new(),
+            focus: &BTreeSet::new(),
         };
         let context = egui::Context::default();
         let mut canvas = None;

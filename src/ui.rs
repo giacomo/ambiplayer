@@ -15,6 +15,9 @@ use crate::vlc::{Player, State};
 pub enum Action {
     Open,
     SelectMonitor(String),
+    /// Bildschirm für den Fokus-Modus an- oder abwählen.
+    FocusScreen(String),
+    EndFocus,
     /// Lichteinstellung eines Bildschirms.
     Tune(String, crate::layout::Tuning),
     TogglePause,
