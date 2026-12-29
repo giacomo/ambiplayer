@@ -156,7 +156,9 @@ control bar (<kbd>R</kbd>). Move through the page with the arrow keys, <kbd>Ente
 <kbd>Backspace</kbd> (back). <kbd>R</kbd> <kbd>G</kbd> <kbd>Y</kbd> <kbd>B</kbd> are the coloured
 keys of the remote, digits are passed on, and <kbd>Esc</kbd> closes the page. The mouse does not
 reach the page. A video started there is handed to the player and takes the place of the live
-channel until it is stopped.
+channel until it is stopped. Pages that use HTML5 video hand over their DASH and HLS streams the
+same way. Intros and ads stay in the page, and the channel pauses as long as the page itself can
+be heard.
 
 To decide whether to show the button, AmbiPlayer requests the page every time such a channel
 starts, so the broadcaster sees your IP address even if you never open it. Cookies and other data
@@ -268,8 +270,9 @@ needs no Visual C++ runtime, and the license and the notices of all used librari
 - Windows only. macOS and Linux are not supported yet.
 - Spreading a film over monitors of different heights cannot line up perfectly in every mode:
   perfect fit and panorama show small steps at the seams.
-- HbbTV has been tried with ARD (Das Erste) and ZDF only. Other pages may not work, and
+- HbbTV has been tried with ARD (Das Erste), ZDF and La7 only. Other pages may not work, and
   copy-protected videos will not play.
+- Intros and ads that an HbbTV page plays itself do not light the ambilight.
 - Pausing or rewinding the running programme with the broadcaster's own HbbTV bar can show a black
   picture. Close the page with <kbd>Esc</kbd> and pause in the player instead.
 - ARD's media library starts in 540p. HD is chosen in the settings of its video and may have to be

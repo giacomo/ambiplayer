@@ -149,6 +149,10 @@ pub struct App {
     /// Die Ebene dafür, angelegt beim ersten Öffnen.
     hbbtv_layer: Option<Rc<hbbtv::Layer>>,
     vod: Option<Vod>,
+    /// Die Seite spielt selbst Ton.
+    page_loud: bool,
+    /// Der Sender steht deswegen.
+    hushed: bool,
     /// Zu diesem Start wurde die Seite schon abgefragt.
     hbbtv_asked: u64,
     /// Start und Adresse, für die eine Seite geantwortet hat.
@@ -270,6 +274,8 @@ impl App {
             hbbtv: None,
             hbbtv_layer: None,
             vod: None,
+            page_loud: false,
+            hushed: false,
             hbbtv_asked: 0,
             hbbtv_ready: None,
             overlays: Vec::new(),
@@ -459,6 +465,7 @@ impl App {
 
     /// Wechselt die Quelle, ohne eine offene HbbTV-Seite anzurühren.
     fn switch(&mut self, location: &str, title: Option<String>) {
+        self.hushed = false;
         self.error = None;
         self.video_seen = false;
         self.length = 0;
@@ -581,8 +588,23 @@ impl App {
     }
 
     fn close_hbbtv(&mut self) {
+        self.page_loud = false;
+        self.hush();
         if self.hbbtv.take().is_some() {
             self.redraw_main();
+        }
+    }
+
+    /// Hält den Sender an, solange die Seite selbst zu hören ist. Läuft er noch nicht, holt
+    /// `tick` das nach, sobald er anfängt.
+    fn hush(&mut self) {
+        if !self.page_loud {
+            if std::mem::take(&mut self.hushed) {
+                self.player.set_pause(false);
+            }
+        } else if self.vod.is_none() && self.player.state() == State::Playing {
+            self.player.set_pause(true);
+            self.hushed = true;
         }
     }
 
@@ -614,6 +636,10 @@ impl App {
         if let Request::Play(url) = request {
             return self.play_from_page(url);
         }
+        if let Request::Quiet(on) = request {
+            self.page_loud = on;
+            return self.hush();
+        }
         let Some(vod) = &mut self.vod else { return };
         match request {
             Request::Resume => {
@@ -626,7 +652,7 @@ impl App {
                 vod.back_at = Some(Instant::now() + BACK_AFTER);
                 self.player.set_pause(true);
             }
-            Request::Close | Request::Play(_) => {}
+            Request::Close | Request::Play(_) | Request::Quiet(_) => {}
         }
         self.redraw_main();
     }
@@ -1973,6 +1999,7 @@ impl App {
             self.redraw_main();
         }
 
+        self.hush();
         let level = self.player.volume();
         let silent = self.player.muted();
         // Solange es noch keine Tonausgabe gibt, läuft die Frist nicht ab.

@@ -65,6 +65,8 @@ pub enum Request {
     Pause,
     Stop,
     Seek(i64),
+    /// Die Seite spielt selbst Ton (oder wieder nicht mehr).
+    Quiet(bool),
 }
 
 /// Liest eine Nachricht aus `hbbtv.js`.
@@ -77,6 +79,7 @@ fn request(message: &str) -> Option<Request> {
         "pause" => Request::Pause,
         "stop" => Request::Stop,
         "seek" => Request::Seek(message["ms"].as_f64()? as i64),
+        "quiet" => Request::Quiet(message["on"].as_bool()?),
         _ => return None,
     })
 }
@@ -592,6 +595,7 @@ mod tests {
         assert_eq!(request(play), Some(Request::Play("https://a.de/x.mp4".into())));
         assert_eq!(request(r#"{"do":"seek","ms":1500.7}"#), Some(Request::Seek(1500)));
         assert_eq!(request(r#"{"do":"close"}"#), Some(Request::Close));
+        assert_eq!(request(r#"{"do":"quiet","on":true}"#), Some(Request::Quiet(true)));
         assert_eq!(request(r#"{"do":"play","url":"file:///c:/x"}"#), None);
         assert_eq!(request(r#"{"do":"format"}"#), None);
         assert_eq!(request("close"), None);

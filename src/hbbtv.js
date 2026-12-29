@@ -16,9 +16,11 @@
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(
     'object[type^="video/"], object[type^="audio/"], object[type="application/dash+xml"], ' +
-    'object[type*="mpegurl"], object[type^="application/oipf"] { visibility: hidden !important }\n' +
+    'object[type*="mpegurl"], object[type^="application/oipf"], [data-ap-media] ' +
+    '{ visibility: hidden !important }\n' +
     // Beim Fernseher stanzt ein laufendes Video ein Loch in alles, was darunter liegt.
-    ':root[data-ap-hole], :root[data-ap-hole] body, [data-ap-hole] { background: transparent !important }');
+    ':root[data-ap-hole], :root[data-ap-hole] body, [data-ap-hole] { background: transparent !important }\n' +
+    '[data-ap-under] { opacity: 0 !important }');
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 
   const host = window.chrome && window.chrome.webview;
@@ -121,6 +123,7 @@
       } else if (current === this && playing === this.data && media(this).state !== 5) {
         tell({ do: 'resume' });
       } else {
+        if (hosted) drop(hosted);
         current = this;
         playing = this.data;
         media(this).position = 0;
@@ -135,7 +138,305 @@
       tell({ do: 'seek', ms });
       return true;
     });
+    // Neuere Seiten spielen über <video>. Sendungen im DASH- oder HLS-Format gehen an den
+    // Player. Intro und Werbung bleiben in der Seite, weil sie nur dort richtig über dem
+    // übrigen Inhalt liegen; der Sender hält solange an.
+    const element5 = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
+    const taken = new WeakMap();
+    let hosted = null;
+    const native = element5 && { play: element5.play, pause: element5.pause, load: element5.load,
+      canPlayType: element5.canPlayType };
+    // Eigene Ereignisse; die echten des Elements erfährt die Seite nicht.
+    const send = (element, name) => element.dispatchEvent(new Event(name));
+    // Unter so einem Video kann das halbe Menü liegen, nicht nur die Rahmen darum. Der
+    // Fernseher verdeckt das mit dem Bild; hier liegt das Bild hinter der ganzen Seite,
+    // deshalb wird ausgeblendet, was die Seite darunter zeichnet.
+    let sunk = [];
+    const raise = () => {
+      for (const [element, mark] of sunk) element.removeAttribute(mark);
+      sunk = [];
+    };
+    // Stapelebene eines Elements; null, wenn es nicht positioniert ist.
+    const level = (element) => {
+      const style = getComputedStyle(element);
+      return style.position === 'static' ? null : Number.parseInt(style.zIndex, 10);
+    };
+    const sink = (video) => {
+      raise();
+      const frame = video.getBoundingClientRect();
+      const covered = (element) => {
+        const box = element.getBoundingClientRect();
+        const width = Math.min(box.right, frame.right) - Math.max(box.left, frame.left);
+        const height = Math.min(box.bottom, frame.bottom) - Math.max(box.top, frame.top);
+        return width > 0 && height > 0 ? (width * height) / (box.width * box.height) : 0;
+      };
+      const mark = (element, name) => {
+        element.setAttribute(name, '');
+        sunk.push([element, name]);
+      };
+      // Liefert, ob in diesem Nachbarn etwas über dem Video liegt.
+      const search = (element, beside, rank) => {
+        const z = level(element);
+        if (z !== null) {
+          const own = z || 0;
+          const later = beside.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING;
+          if (own > rank || (own === rank && later)) return true;
+        }
+        // Mit eigener Stapelebene bleibt auch alles darin unter dem Video.
+        const closed = z !== null && !Number.isNaN(z);
+        const over = !closed && [...element.children].map((child) => search(child, beside, rank))
+          .includes(true);
+        const share = covered(element);
+        if (share > 0) mark(element, !over && share > 0.5 ? 'data-ap-under' : 'data-ap-hole');
+        return over;
+      };
+      let rank = -0.5;
+      for (let at = video; at.parentElement; at = at.parentElement) {
+        const z = level(at);
+        if (z !== null) {
+          if (!Number.isNaN(z)) rank = z;
+          else if (rank < 0) rank = 0;
+        }
+        for (const other of at.parentElement.children) {
+          if (other !== at && other.tagName !== 'HEAD') search(other, at, rank);
+        }
+      }
+    };
+    const sourceOf = (element) => {
+      const raw = element.getAttribute('src') || element.querySelector('source[src]')?.getAttribute('src');
+      if (!raw) return '';
+      try {
+        const url = new URL(raw, location.href);
+        return /^https?:$/.test(url.protocol) ? url.href : '';
+      } catch {
+        return '';
+      }
+    };
+    const drop = (element) => {
+      taken.delete(element);
+      element.removeAttribute('data-ap-media');
+      if (hosted === element) {
+        hosted = null;
+        punch(null);
+        raise();
+        tell({ do: 'stop' });
+      }
+      send(element, 'emptied');
+    };
+    const claim = (element) => {
+      const url = sourceOf(element);
+      const known = taken.get(element);
+      if (known && known.url === url) return known;
+      if (known) drop(element);
+      if (element.tagName !== 'VIDEO' || !/\.(mpd|m3u8)($|\?)/i.test(url)) return null;
+      const now = { url, position: 0, length: 0, start: 0, state: 0, paused: true, ended: false,
+        failed: false, fresh: false, connected: false };
+      taken.set(element, now);
+      element.setAttribute('data-ap-media', '');
+      element.preload = 'none';
+      native.pause.call(element);
+      // Die Seite wartet auf diese Ereignisse, bevor sie abspielt.
+      setTimeout(() => {
+        if (taken.get(element) !== now) return;
+        for (const name of ['loadstart', 'loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough']) {
+          send(element, name);
+        }
+        if (element.autoplay) element.play();
+      });
+      return now;
+    };
+
+    // Ton, den die Seite selbst spielt: So lange hält der Player den Sender an.
+    const loud = new Set();
+    const watched = new WeakSet();
+    let hushed = false;
+    let calm = 0;
+    const audible = (element) => !taken.has(element) && !element.paused && !element.ended
+      && !element.muted && element.volume > 0 && !(element.duration < 1);
+    const listen = (element) => {
+      if (element && audible(element)) loud.add(element);
+      for (const other of loud) if (!audible(other)) loud.delete(other);
+      if (loud.size > 0) {
+        clearTimeout(calm);
+        calm = 0;
+        if (!hushed) {
+          hushed = true;
+          tell({ do: 'quiet', on: true });
+        }
+      } else if (hushed && !calm) {
+        // Zwischen zwei Spots soll der Sender nicht kurz dazwischenreden.
+        calm = setTimeout(() => {
+          calm = 0;
+          hushed = false;
+          tell({ do: 'quiet', on: false });
+        }, 3000);
+      }
+    };
+    const watch = (element) => {
+      if (watched.has(element)) return;
+      watched.add(element);
+      for (const name of ['playing', 'pause', 'ended', 'emptied', 'volumechange']) {
+        element.addEventListener(name, () => listen(element));
+      }
+    };
+
+    if (element5) {
+      element5.play = function () {
+        const now = claim(this);
+        if (!now) {
+          watch(this);
+          return native.play.call(this);
+        }
+        if (hosted === this && !now.ended) {
+          if (now.paused) {
+            now.paused = false;
+            tell({ do: 'resume' });
+            send(this, 'play');
+            send(this, 'playing');
+          }
+        } else {
+          leave();
+          if (hosted && hosted !== this) drop(hosted);
+          hosted = this;
+          Object.assign(now, { paused: false, ended: false, fresh: true, state: 0 });
+          punch(this);
+          sink(this);
+          tell({ do: 'play', url: now.url });
+          send(this, 'play');
+          send(this, 'waiting');
+        }
+        return Promise.resolve();
+      };
+      element5.pause = function () {
+        const now = taken.get(this);
+        if (!now) return native.pause.call(this);
+        if (now.paused) return undefined;
+        now.paused = true;
+        if (hosted === this) tell({ do: 'pause' });
+        send(this, 'pause');
+        return undefined;
+      };
+      element5.load = function () {
+        if (!claim(this)) native.load.call(this);
+      };
+      element5.canPlayType = function (type) {
+        return /dash\+xml|mpegurl/i.test(type) ? 'probably' : native.canPlayType.call(this, type);
+      };
+
+      // Für übernommene Videos kommen diese Angaben vom Player.
+      const wrap = (name, get, set) => {
+        const own = Object.getOwnPropertyDescriptor(element5, name);
+        if (!own) return;
+        Object.defineProperty(element5, name, {
+          configurable: true,
+          enumerable: own.enumerable,
+          get() {
+            const now = taken.get(this);
+            return now ? get(now) : own.get.call(this);
+          },
+          set(v) {
+            const now = taken.get(this);
+            if (!now) own.set?.call(this, v);
+            else set?.call(this, now, v);
+          },
+        });
+      };
+      const range = (now) => ({ length: now.length > 0 ? 1 : 0, start: () => 0, end: () => now.length / 1000 });
+      wrap('currentTime', (now) => (now.start || now.position) / 1000, function (now, seconds) {
+        const ms = Math.round(seconds * 1000);
+        if (hosted === this && !now.fresh) {
+          now.position = ms;
+          now.ended = false;
+          tell({ do: 'seek', ms });
+          send(this, 'seeking');
+          send(this, 'seeked');
+        } else {
+          now.start = ms;
+        }
+      });
+      wrap('duration', (now) => (now.length > 0 ? now.length / 1000 : NaN));
+      wrap('paused', (now) => now.paused);
+      wrap('ended', (now) => now.ended);
+      wrap('seeking', () => false);
+      wrap('readyState', () => 4);
+      wrap('networkState', () => 1);
+      wrap('error', (now) => (now.failed ? { code: 4, message: '' } : null));
+      wrap('buffered', range);
+      wrap('seekable', range);
+      wrap('currentSrc', (now) => now.url);
+
+      for (const name of ['loadstart', 'loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough',
+        'durationchange', 'play', 'playing', 'pause', 'waiting', 'stalled', 'suspend', 'abort',
+        'emptied', 'error', 'ended', 'timeupdate', 'progress', 'seeking', 'seeked']) {
+        addEventListener(name, (event) => {
+          if (!event.isTrusted) return;
+          let element = event.target;
+          if (element?.tagName === 'SOURCE') element = element.parentElement;
+          if (!(element instanceof HTMLMediaElement)) return;
+          if (taken.has(element)) {
+            event.stopImmediatePropagation();
+            // Spielt das Element trotzdem an, wird es gleich wieder angehalten.
+            if (name === 'play' || name === 'playing') native.pause.call(element);
+          } else if (name === 'playing' || name === 'pause' || name === 'ended') {
+            watch(element);
+            listen(element);
+          }
+        }, true);
+      }
+
+      const consider = (node) => {
+        const element = node.tagName === 'SOURCE' ? node.parentElement : node;
+        if (element?.tagName === 'VIDEO') claim(element);
+      };
+      new MutationObserver((records) => {
+        for (const record of records) {
+          if (record.type === 'attributes') consider(record.target);
+          else {
+            for (const node of record.addedNodes) {
+              if (node.nodeType !== 1) continue;
+              consider(node);
+              node.querySelectorAll('video').forEach(consider);
+            }
+          }
+        }
+      }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+    }
+
+    // Stand des übernommenen Videos.
+    const report = (state, position, length) => {
+      const element = hosted;
+      const now = taken.get(element);
+      if (!now) return;
+      // Eine Meldung kann noch vom Video davor stammen.
+      if (now.fresh && state !== 3 && state !== 1) return;
+      now.fresh = false;
+      if (length > 0 && length !== now.length) {
+        now.length = length;
+        send(element, 'durationchange');
+      }
+      if (state === 1) {
+        if (now.start > 0) {
+          tell({ do: 'seek', ms: now.start });
+          now.position = now.start;
+          now.start = 0;
+          return;
+        }
+        now.position = position;
+        if (now.state !== 1) send(element, 'playing');
+        send(element, 'timeupdate');
+      } else if (state === 5 && !now.ended) {
+        now.ended = true;
+        now.paused = true;
+        now.position = now.length;
+        for (const name of ['timeupdate', 'pause', 'ended']) send(element, name);
+      } else if (state === 6 && !now.failed) {
+        now.failed = true;
+        send(element, 'error');
+      }
+      now.state = state;
+    };
     window.__apMedia = (state, position, length) => {
+      if (hosted) return report(state, position, length);
       if (!current) return;
       const now = media(current);
       now.position = position;
@@ -144,8 +445,23 @@
       if (state === 1) emit(current, 'PlayPositionChanged', position);
     };
     // Verschwindet das Video mit der Seite oder aus ihr, ist es auch zu Ende.
-    setInterval(() => { if (current && !current.isConnected) leave(); }, 500);
-    addEventListener('pagehide', leave);
+    setInterval(() => {
+      if (current && !current.isConnected) leave();
+      const now = hosted && taken.get(hosted);
+      if (now) {
+        if (hosted.isConnected) {
+          now.connected = true;
+          if (now.ended || now.failed) raise();
+          else sink(hosted);
+        } else if (now.connected) drop(hosted);
+      }
+      listen();
+    }, 500);
+    addEventListener('pagehide', () => {
+      leave();
+      if (hosted) drop(hosted);
+      if (hushed) tell({ do: 'quiet', on: false });
+    });
     for (const [name, key] of [['playPosition', 'position'], ['playTime', 'length'], ['speed', 'speed']]) {
       if (!(name in prototype)) {
         Object.defineProperty(prototype, name, { configurable: true, get() { return media(this)[key]; } });
