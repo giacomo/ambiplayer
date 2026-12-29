@@ -119,6 +119,8 @@ ambiplayer.exe [FILE or ADDRESS] [--fullscreen] [--mute] [--settings] [--focus]
 | <kbd>E</kbd> | Settings |
 | <kbd>Esc</kbd> | Leave settings or fullscreen |
 
+A live HLS stream has no seek bar, as it would always stand at its end.
+
 Audio tracks and subtitles are selected in the control bar. The player always starts at 100 %
 volume.
 
@@ -154,18 +156,44 @@ https://example.org/live.m3u8
 Some pages need to know which channel they belong to. A TV reads that from the broadcast signal,
 here the playlist can name it: `hbbtv-triplet="onid.tsid.sid"`, the channel's DVB identifiers.
 
-Once such a channel is running and its page has answered, a red **HbbTV** button appears in the
-control bar (<kbd>R</kbd>). Move through the page with the arrow keys, <kbd>Enter</kbd> and
-<kbd>Backspace</kbd> (back). <kbd>R</kbd> <kbd>G</kbd> <kbd>Y</kbd> <kbd>B</kbd> are the coloured
-keys of the remote, digits are passed on, and <kbd>Esc</kbd> closes the page. The mouse does not
-reach the page. A video started there is handed to the player and takes the place of the live
-channel until it is stopped. Pages that use HTML5 video hand over their DASH and HLS streams the
-same way. Intros and ads stay in the page: the channel pauses as long as the page itself can be
-heard, and the ambilight takes its colours from the page while such a video fills it.
+Once such a channel is running and its page has answered, the page starts by itself, as on a TV,
+once neither the channel list nor the channel card is on screen. When it has loaded, the four
+coloured keys of the remote appear as buttons in the control bar; while the channel list is open
+they are gone. The page waits unseen or shows its hint; the red button or <kbd>R</kbd> opens its
+menu. Until then only the coloured keys go to the page, all others stay with the player. After that,
+move through the page with the arrow keys, <kbd>Enter</kbd> and <kbd>Backspace</kbd> (back).
+<kbd>R</kbd> <kbd>G</kbd> <kbd>Y</kbd> <kbd>B</kbd> are the same keys on the keyboard. Digits are
+passed on, and There is never anything to close: <kbd>Esc</kbd> puts away a page you have called up,
+which then starts over and waits unseen again (with `autostart=0` it stays closed until you press
+the red button). The mouse does not reach the page. The page sits above the control bar, which keeps
+its buttons but leaves out the seek bar. In full screen the bar comes up when you move the mouse,
+and the page shrinks for as long as it is there. While the channel list, the address field or a menu
+of the bar is open, the page steps aside. A video started there is handed to the player and takes
+the place of the live channel until it is stopped. Pages that use HTML5 video hand over their DASH
+and HLS streams the same way. Intros and ads stay in the page: the channel pauses as long as the
+page itself can be heard, and the ambilight takes its colours from the page while such a video fills
+it.
 
-To decide whether to show the button, AmbiPlayer requests the page every time such a channel
-starts, so the broadcaster sees your IP address even if you never open it. Cookies and other data
-of the pages are kept in `%LOCALAPPDATA%\AmbiPlayer\cache\hbbtv`.
+To decide whether to show the button, AmbiPlayer requests the page every time such a channel starts,
+and then runs it, including whatever tracking it does, so the broadcaster sees your IP address even
+if you never open its menu. To start pages only with the button, set `autostart=0` in `settings.txt`
+while the player is closed. Cookies and other data of the pages are kept in
+`%LOCALAPPDATA%\AmbiPlayer\cache\hbbtv`.
+
+Browsers keep some features, such as service workers or the clipboard, for HTTPS pages. If a page
+of your own in the local network is served over plain HTTP and needs them, name its address in
+`settings.txt` while the player is closed, one line per address:
+
+```
+secure=http://box.lan:8080
+```
+
+HbbTV pages from that address then run as a secure context. The connection stays unencrypted, so
+only do this for a server and a network you trust.
+
+If a page needs something that only you can supply, name a script of your own the same way:
+`script=C:\path\to\script.js`. It runs in every HbbTV page before the page's own scripts, with
+the same rights as they have.
 
 ## One film across several screens
 

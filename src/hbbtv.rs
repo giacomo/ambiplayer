@@ -5,6 +5,7 @@
 //! über dem Video, denn ein Kindfenster ließe das Video nicht durchscheinen.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::rc::Rc;
 
@@ -13,13 +14,13 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_COLOR, CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2,
-    ICoreWebView2_4, ICoreWebView2CompositionController, ICoreWebView2Controller,
+    ICoreWebView2_4, ICoreWebView2_8, ICoreWebView2CompositionController, ICoreWebView2Controller,
     ICoreWebView2Controller2, ICoreWebView2Environment3, ICoreWebView2EnvironmentOptions,
     ICoreWebView2Settings2,
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    CallDevToolsProtocolMethodCompletedHandler,
+    CallDevToolsProtocolMethodCompletedHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2CompositionControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DevToolsProtocolEventReceivedEventHandler,
     DownloadStartingEventHandler, ExecuteScriptCompletedHandler, NavigationCompletedEventHandler,
@@ -34,6 +35,7 @@ use windows::core::{HSTRING, IUnknown, Interface, PWSTR, w};
 use winit::event_loop::EventLoopProxy;
 
 use crate::app::UserEvent;
+use crate::layout::Settings;
 use crate::vlc::Frame;
 
 const AGENT: &str = "HbbTV/1.5.1 (+DRM; AmbiPlayer; AmbiPlayer; 0.4; ; ;)";
@@ -61,6 +63,8 @@ pub mod key {
 #[derive(Debug, PartialEq)]
 pub enum Request {
     Close,
+    /// Die Seite ist geladen.
+    Ready,
     /// Ein Video aus der Seite, das der Player abspielen soll.
     Play(String),
     Resume,
@@ -92,6 +96,37 @@ fn request(message: &str) -> Option<Request> {
 pub fn is_web(url: &str) -> bool {
     let start = url.get(..8).unwrap_or(url).to_ascii_lowercase();
     start.starts_with("http://") || start.starts_with("https://")
+}
+
+/// Eine Adresse als Herkunft (`http://host:port`), wie Chromium sie erwartet. Nur einfaches
+/// HTTP braucht die Ausnahme. Was weitere Startoptionen einschleusen könnte, fällt weg.
+fn origin(address: &str) -> Option<String> {
+    let (scheme, rest) = address.trim().split_once("://")?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-._:[]".contains(c);
+    (scheme.eq_ignore_ascii_case("http") && !host.is_empty() && host.chars().all(plain))
+        .then(|| format!("http://{}", host.to_ascii_lowercase()))
+}
+
+/// Startoptionen für WebView2. Am Fernseher darf eine Seite jederzeit mit Ton abspielen;
+/// die nachgereichten Tasten hält Chromium dagegen nicht für eine Eingabe. `secure` sind
+/// Adressen, die als sicherer Kontext gelten sollen.
+fn arguments(secure: &BTreeSet<String>) -> String {
+    let mut arguments = String::from("--autoplay-policy=no-user-gesture-required");
+    let origins: Vec<_> = secure.iter().filter_map(|a| origin(a)).collect();
+    if !origins.is_empty() {
+        arguments += " --unsafely-treat-insecure-origin-as-secure=";
+        arguments += &origins.join(",");
+    }
+    arguments
+}
+
+/// Das eigene Skript aus den Einstellungen.
+fn extra(path: &str) -> Option<String> {
+    if path.is_empty() {
+        return None;
+    }
+    std::fs::read_to_string(path).map_err(|e| eprintln!("hbbtv: {path}: {e}")).ok()
 }
 
 fn for_tv(content_type: &str, body: &str) -> bool {
@@ -260,7 +295,7 @@ fn field(width: u32, height: u32) -> (u32, u32, u32, u32) {
 }
 
 /// Wo die Seite im Fenster steht: links, oben, Breite, Höhe und Vergrößerung.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Place {
     x: u32,
     y: u32,
@@ -352,6 +387,10 @@ struct Shared {
     view: RefCell<Option<View>>,
     closed: Cell<bool>,
     place: Cell<Place>,
+    muted: Cell<bool>,
+    covered: Cell<bool>,
+    /// Die rote Taste nach dem Laden drücken.
+    menu: Cell<bool>,
 }
 
 impl Shared {
@@ -369,6 +408,13 @@ impl Shared {
             self.layer.device.Commit()
         }
     }
+
+    fn silence(&self) -> windows::core::Result<()> {
+        let view = self.view.borrow();
+        let Some(view) = view.as_ref() else { return Ok(()) };
+        // SAFETY: Aufruf auf dem Thread, dem die Ansicht gehört.
+        unsafe { view.webview.cast::<ICoreWebView2_8>()?.SetIsMuted(self.muted.get()) }
+    }
 }
 
 /// Was eine neue Ansicht braucht.
@@ -376,6 +422,8 @@ struct Setup {
     window: isize,
     url: String,
     script: String,
+    extra: Option<String>,
+    arguments: String,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -390,6 +438,10 @@ fn check(proxy: &EventLoopProxy<UserEvent>, result: windows::core::Result<()>) {
 fn start(shared: Rc<Shared>, setup: Setup) -> windows::core::Result<()> {
     // Ohne eigenen Ordner legt WebView2 einen neben der EXE an.
     let data = crate::cache::folder().map(|f| HSTRING::from(f.join("hbbtv").as_path()));
+    let options = CoreWebView2EnvironmentOptions::default();
+    // SAFETY: Noch hat niemand sonst Zugriff auf die Optionen.
+    unsafe { options.set_additional_browser_arguments(setup.arguments.clone()) };
+    let options = ICoreWebView2EnvironmentOptions::from(options);
     let created = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
         move |result, environment| {
             let proxy = setup.proxy.clone();
@@ -420,7 +472,7 @@ fn start(shared: Rc<Shared>, setup: Setup) -> windows::core::Result<()> {
         CreateCoreWebView2EnvironmentWithOptions(
             None,
             data.as_ref().map(|d| windows::core::PCWSTR(d.as_ptr())).unwrap_or_default(),
-            None::<&ICoreWebView2EnvironmentOptions>,
+            &options,
             &created,
         )
     }
@@ -443,11 +495,15 @@ fn show(
         controller.cast::<ICoreWebView2Controller2>()?.SetDefaultBackgroundColor(clear)?;
         controller.SetIsVisible(true)?;
         guard(&webview, &setup.proxy)?;
+        ready(&webview, &setup.proxy)?;
         pictures(&webview, &setup.proxy)?;
-        call_up(&webview)?;
+        if shared.menu.get() {
+            call_up(&webview)?;
+        }
         *shared.view.borrow_mut() =
             Some(View { composition, controller, webview: webview.clone() });
         shared.arrange()?;
+        shared.silence()?;
 
         let (page, url) = (webview.clone(), setup.url);
         let added = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
@@ -456,7 +512,14 @@ fn show(
                 Ok(())
             },
         ));
-        webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(setup.script), &added)
+        let mut script = setup.script;
+        if let Some(extra) = setup.extra {
+            // Angemeldete Skripte laufen der Reihe nach, das eigene also nach `hbbtv.js`.
+            let first = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(())));
+            webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &first)?;
+            script = extra;
+        }
+        webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &added)
     }
 }
 
@@ -466,8 +529,8 @@ fn execute(webview: &ICoreWebView2, js: &str) -> windows::core::Result<()> {
     unsafe { webview.ExecuteScript(&HSTRING::from(js), &done) }
 }
 
-/// Am Fernseher wartet die Seite unsichtbar auf die rote Taste. Die wurde schon
-/// gedrückt, um sie zu öffnen, also bekommt die erste geladene Seite sie nach.
+/// Am Fernseher wartet die Seite unsichtbar auf die rote Taste. Wurde die schon
+/// gedrückt, um sie zu öffnen, bekommt die erste geladene Seite sie nach.
 fn call_up(webview: &ICoreWebView2) -> windows::core::Result<()> {
     let waiting = Rc::new(Cell::new(true));
     let loaded = NavigationCompletedEventHandler::create(Box::new(move |webview, _| {
@@ -488,6 +551,24 @@ fn call_up(webview: &ICoreWebView2) -> windows::core::Result<()> {
         }));
         // SAFETY: Aufruf auf dem Thread, dem die Ansicht gehört.
         unsafe { webview.ExecuteScript(&HSTRING::from(js), &done) }
+    }));
+    let mut token = 0;
+    // SAFETY: wie oben.
+    unsafe { webview.add_NavigationCompleted(&loaded, &mut token) }
+}
+
+/// Meldet dem Player, dass wirklich eine Seite da ist. Fehlerseiten zählen nicht.
+fn ready(webview: &ICoreWebView2, proxy: &EventLoopProxy<UserEvent>) -> windows::core::Result<()> {
+    let proxy = proxy.clone();
+    let loaded = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut success = Default::default();
+        // SAFETY: Aufruf auf dem Thread, dem die Ansicht gehört.
+        unsafe { args.IsSuccess(&mut success)? };
+        if success.as_bool() {
+            let _ = proxy.send_event(UserEvent::Hbbtv(Request::Ready));
+        }
+        Ok(())
     }));
     let mut token = 0;
     // SAFETY: wie oben.
@@ -594,6 +675,7 @@ impl Page {
         place: Place,
         url: &str,
         channel: Channel,
+        settings: &Settings,
         proxy: EventLoopProxy<UserEvent>,
     ) -> Result<Self, String> {
         if !is_web(url) {
@@ -612,12 +694,17 @@ impl Page {
             view: RefCell::new(None),
             closed: Cell::new(false),
             place: Cell::new(place),
+            muted: Cell::new(false),
+            covered: Cell::new(false),
+            menu: Cell::new(false),
         });
         let page = Self(shared.clone());
         let setup = Setup {
             window,
             url: url.to_owned(),
             script: script(channel),
+            extra: extra(&settings.script),
+            arguments: arguments(&settings.secure),
             proxy,
         };
         start(shared, setup).map_err(failed)?;
@@ -625,8 +712,41 @@ impl Page {
     }
 
     pub fn layout(&self, place: Place) {
-        self.0.place.set(place);
+        if self.0.place.replace(place) == place {
+            return;
+        }
         if let Err(e) = self.0.arrange() {
+            eprintln!("hbbtv: {e}");
+        }
+    }
+
+    /// Nimmt die Seite aus dem Fenster, solange darunter etwas vom Player zu sehen sein muss.
+    /// Sie läuft dabei weiter.
+    pub fn cover(&self, covered: bool) {
+        if self.0.covered.replace(covered) == covered {
+            return;
+        }
+        let (layer, visual) = (&self.0.layer, &self.0.visual);
+        // SAFETY: Aufrufe auf dem Thread, dem die Ebene gehört.
+        let moved = unsafe {
+            if covered { layer.root.RemoveVisual(visual) } else { layer.root.AddVisual(visual, true, None) }
+                .and_then(|()| layer.device.Commit())
+        };
+        if let Err(e) = moved {
+            eprintln!("hbbtv: {e}");
+        }
+    }
+
+    /// Die Seite soll ihr Menü zeigen, sobald sie geladen ist. Ohne das wartet sie wie am
+    /// Fernseher auf die rote Taste. Gleich nach `open` aufrufen.
+    pub fn show_menu(&self) {
+        self.0.menu.set(true);
+    }
+
+    /// Stumm wie der Player. Die Seite hat ihren eigenen Ton, an VLC vorbei.
+    pub fn mute(&self, muted: bool) {
+        self.0.muted.set(muted);
+        if let Err(e) = self.0.silence() {
             eprintln!("hbbtv: {e}");
         }
     }
@@ -691,6 +811,19 @@ mod tests {
         }
         let js = script(Channel { name: "One", triplet: "1.2.3" });
         assert!(js.contains("= [1, 2, 3];") && js.contains("name: \"One\""));
+    }
+
+    #[test]
+    fn only_plain_origins_are_marked_secure() {
+        let list = |a: &[&str]| arguments(&a.iter().map(|a| a.to_string()).collect());
+        let always = "--autoplay-policy=no-user-gesture-required";
+        assert_eq!(
+            list(&["http://Box.lan:5190/app/?a=1", "http://10.0.0.2"]),
+            format!("{always} --unsafely-treat-insecure-origin-as-secure=http://10.0.0.2,http://box.lan:5190")
+        );
+        for wrong in ["", "box:5190", "https://a.de", "http://", "http://a.de --no-sandbox"] {
+            assert_eq!(list(&[wrong]), always, "{wrong}");
+        }
     }
 
     #[test]

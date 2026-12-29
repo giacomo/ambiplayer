@@ -293,24 +293,48 @@ pub fn best_variant(text: &str, base: &str, max_height: u32) -> Option<String> {
 }
 
 /// Liest die Senderbeschreibung eines Streams und legt bei Bedarf eine bereinigte Kopie an.
-/// Liefert, was VLC abspielen soll. Blockiert, gehört also in einen eigenen Thread.
-pub fn prepare(url: &str, max_height: u32) -> String {
+/// Liefert, was VLC abspielen soll, und ob es eine laufende Sendung ist. Blockiert, gehört
+/// also in einen eigenen Thread.
+pub fn prepare(url: &str, max_height: u32) -> (String, bool) {
     // Server haben gelegentlich Aussetzer.
-    let response = (0..3).find_map(|attempt| {
+    let found = (0..3).find_map(|attempt| {
         std::thread::sleep(Duration::from_millis(700 * attempt));
-        agent().get(url).call().ok()
+        text(url)
     });
-    let cleaned = response.and_then(|mut response| {
-        let base = response.get_uri().to_string();
-        let body = response.body_mut().with_config().limit(1024 * 1024);
-        best_variant(&body.read_to_string().ok()?, &base, max_height)
-    });
-    let saved = cleaned.and_then(|text| {
+    let Some((body, base)) = found else { return (url.to_owned(), false) };
+    // Ob es weitergeht, steht erst in der Segmentliste hinter der Auswahl.
+    let segments = match first_variant(&body, &base) {
+        Some(address) => text(&address).map(|(segments, _)| segments),
+        None => Some(body.clone()),
+    };
+    let live = segments.is_some_and(|s| is_live(&s));
+    let saved = best_variant(&body, &base, max_height).and_then(|text| {
         let file = cache::file(url, "m3u8")?;
         cache::write(&file, text.as_bytes()).ok()?;
         Some(file.to_string_lossy().into_owned())
     });
-    saved.unwrap_or_else(|| url.to_owned())
+    (saved.unwrap_or_else(|| url.to_owned()), live)
+}
+
+/// Der Text hinter einer Adresse und wo er nach allen Weiterleitungen herkam.
+fn text(url: &str) -> Option<(String, String)> {
+    let mut response = agent().get(url).call().ok()?;
+    let base = response.get_uri().to_string();
+    let body = response.body_mut().with_config().limit(1024 * 1024);
+    Some((body.read_to_string().ok()?, base))
+}
+
+/// Die Adresse der ersten Fassung einer HLS-Auswahl; `None`, wenn es keine Auswahl ist.
+fn first_variant(text: &str, base: &str) -> Option<String> {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    lines.find(|l| l.starts_with("#EXT-X-STREAM-INF:"))?;
+    lines.find(|l| !l.starts_with('#')).map(|address| resolve(base, address))
+}
+
+/// Eine Segmentliste ohne Endmarke wird noch fortgeschrieben.
+fn is_live(segments: &str) -> bool {
+    let has = |tag: &str| segments.lines().any(|l| l.trim().starts_with(tag));
+    has("#EXTINF:") && !has("#EXT-X-ENDLIST")
 }
 
 /// Die geladene Liste.
@@ -357,6 +381,18 @@ impl Playlist {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_unfinished_streams_are_live() {
+        let running = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nsegment.ts\n";
+        assert!(is_live(running));
+        assert!(!is_live(&format!("{running}#EXT-X-ENDLIST\n")));
+        let choice = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow/index.m3u8\n";
+        assert!(!is_live(choice));
+        let variant = first_variant(choice, "http://host/a/master.m3u8");
+        assert_eq!(variant.as_deref(), Some("http://host/a/low/index.m3u8"));
+        assert_eq!(first_variant(running, "http://host/a.m3u8"), None);
+    }
 
     const CHANNELS: &str = "#EXTM3U url-tvg=\"http://host/epg.xml\"\r\n\
         #EXTINF:-1 tvg-id=\"a\" tvg-name=\"One, two\" tvg-logo=\"/logo/a.png\" group-title=\"DE · Öffentlich\",Das Erste HD\r\n\

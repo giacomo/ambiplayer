@@ -8,6 +8,7 @@ use egui::{
     Sense, Shape, Slider, Stroke, Ui, pos2, vec2,
 };
 
+use crate::hbbtv::key;
 use crate::i18n::{Language, Texts};
 use crate::layout::{Fit, Monitor, Others};
 use crate::vlc::{Player, State};
@@ -59,6 +60,8 @@ pub enum Action {
     Info,
     /// Die HbbTV-Seite des Senders öffnen.
     Hbbtv,
+    /// Taste der Fernbedienung an die offene Seite.
+    Remote(u32),
 }
 
 pub struct View<'a> {
@@ -90,6 +93,13 @@ pub struct View<'a> {
     pub list_open: bool,
     /// Der laufende Sender hat eine erreichbare HbbTV-Seite.
     pub hbbtv: bool,
+    /// Die rote Taste in der Leiste.
+    pub red_key: bool,
+    /// Grün, Gelb und Blau.
+    pub colour_keys: bool,
+    /// Zeitleiste zeigen. Bei einer laufenden Sendung stünde sie immer am Ende, und eine
+    /// offene HbbTV-Seite bringt ihre eigene mit.
+    pub seek: bool,
     /// Einblendung zum laufenden Eintrag einer Liste.
     pub info: Option<Info<'a>>,
 }
@@ -208,19 +218,34 @@ fn controls(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) -> f32 {
         .inner_margin(Margin::symmetric(12, 8));
     let panel = Panel::bottom("controls").frame(frame).show_separator_line(false);
     let response = panel.show(ui, |ui| {
-        seek_row(ui, view, actions);
+        if view.seek {
+            seek_row(ui, view, actions);
+        }
         ui.horizontal(|ui| button_row(ui, view, actions));
     });
     response.response.rect.height()
 }
 
-/// Der rote Knopf der Fernbedienung.
-fn red_button(ui: &mut Ui) -> Response {
-    let text = RichText::new("HbbTV").strong().color(Color32::WHITE);
-    ui.add(egui::Button::new(text).fill(RED))
+const RED: Color32 = Color32::from_rgb(200, 35, 45);
+
+/// Eine Farbtaste der Fernbedienung, wie dort ohne Aufschrift.
+fn colour_button(ui: &mut Ui, fill: Color32) -> Response {
+    let size = vec2(32.0, ui.spacing().interact_size.y);
+    ui.add(egui::Button::new("").fill(fill).min_size(size))
 }
 
-const RED: Color32 = Color32::from_rgb(200, 35, 45);
+fn colour_buttons(ui: &mut Ui, actions: &mut Vec<Action>) {
+    let buttons = [
+        (Color32::from_rgb(30, 140, 70), key::GREEN),
+        (Color32::from_rgb(235, 195, 40), key::YELLOW),
+        (Color32::from_rgb(35, 95, 200), key::BLUE),
+    ];
+    for (fill, code) in buttons {
+        if colour_button(ui, fill).clicked() {
+            actions.push(Action::Remote(code));
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Icon {
@@ -353,8 +378,11 @@ fn button_row(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
 
     ui.separator();
     screens_menu(ui, view, actions);
-    if view.hbbtv && red_button(ui).on_hover_text(t.hbbtv_hint).clicked() {
+    if view.red_key && colour_button(ui, RED).on_hover_text(t.hbbtv_hint).clicked() {
         actions.push(Action::Hbbtv);
+    }
+    if view.colour_keys {
+        colour_buttons(ui, actions);
     }
 
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

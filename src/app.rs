@@ -63,7 +63,8 @@ pub enum UserEvent {
     Guide(String, Result<Guide, String>),
     Logo(String, Option<egui::ColorImage>),
     /// Was VLC für den Start mit dieser Nummer abspielen soll.
-    Prepared(u64, String),
+    /// Quelle für VLC, und ob sie eine laufende Sendung ist.
+    Prepared(u64, String, bool),
     /// Aus dem Menü der Taskleiste.
     ToggleFocus,
     /// Vom Symbol neben der Uhr.
@@ -159,6 +160,13 @@ pub struct App {
     page_picture: bool,
     /// Zu diesem Start wurde die Seite schon abgefragt.
     hbbtv_asked: u64,
+    /// Start, für den die Seite schon von selbst geöffnet wurde. Schließt man sie, bleibt
+    /// sie bis zum nächsten Senderwechsel zu.
+    autostarted: u64,
+    /// Die offene Seite wurde aufgerufen. Bis dahin gehören die Tasten dem Player.
+    page_called: bool,
+    /// Die offene Seite ist geladen.
+    page_ready: bool,
     /// Start und Adresse, für die eine Seite geantwortet hat.
     hbbtv_ready: Option<(u64, String)>,
     overlays: Vec<Overlay>,
@@ -196,6 +204,8 @@ pub struct App {
     /// Zählt die Starts, damit Überholtes verworfen wird.
     started: u64,
     preparing: bool,
+    /// Laufende Sendung: Ihre Zeitleiste steht immer am Ende.
+    live: bool,
     /// Mit der Stopptaste angehalten.
     stopped: bool,
     logos: Logos,
@@ -282,6 +292,9 @@ impl App {
             hushed: false,
             page_picture: false,
             hbbtv_asked: 0,
+            autostarted: 0,
+            page_called: false,
+            page_ready: false,
             hbbtv_ready: None,
             overlays: Vec::new(),
             main: None,
@@ -307,6 +320,7 @@ impl App {
             location: String::new(),
             started: 0,
             preparing: false,
+            live: false,
             stopped: false,
             logos,
             guide: None,
@@ -474,6 +488,7 @@ impl App {
         self.error = None;
         self.video_seen = false;
         self.length = 0;
+        self.live = false;
         self.retries = 0;
         self.retry_at = None;
         self.stop_visual();
@@ -502,8 +517,8 @@ impl App {
             let (started, proxy) = (self.started, self.proxy.clone());
             let height = self.monitors.iter().map(|m| m.real.h as u32).max().unwrap_or(1080);
             std::thread::spawn(move || {
-                let source = playlist::prepare(&location, height);
-                let _ = proxy.send_event(UserEvent::Prepared(started, source));
+                let (source, live) = playlist::prepare(&location, height);
+                let _ = proxy.send_event(UserEvent::Prepared(started, source, live));
             });
             self.redraw_main();
         } else {
@@ -558,7 +573,23 @@ impl App {
         });
     }
 
-    fn open_hbbtv(&mut self) {
+    /// Wie der Fernseher die Seite eines Senders von selbst starten, sobald weder Liste noch
+    /// Senderkarte zu sehen sind, unter denen sie sonst läge.
+    fn autostart_hbbtv(&mut self) {
+        if !self.settings.autostart || self.autostarted == self.started || self.hbbtv.is_some() {
+            return;
+        }
+        let hidden = self.title_until.is_some() || self.browser.open || self.address.is_some();
+        let waiting = hidden || self.settings_open || self.vod.is_some();
+        if waiting || self.hbbtv_url().is_none() {
+            return;
+        }
+        self.autostarted = self.started;
+        self.open_hbbtv(false);
+    }
+
+    /// `by_hand`: mit dem Knopf geöffnet, dann zeigt die Seite gleich ihr Menü.
+    fn open_hbbtv(&mut self, by_hand: bool) {
         let Some(url) = self.hbbtv_url().map(str::to_owned) else { return };
         let Some((window, place)) = self.hbbtv_place() else { return };
         if self.settings_open {
@@ -574,17 +605,30 @@ impl App {
         let channel = hbbtv::Channel { name, triplet };
         let page = layer.and_then(|layer| {
             self.hbbtv_layer = Some(layer.clone());
-            hbbtv::Page::open(layer, window, place, &url, channel, self.proxy.clone())
+            let settings = &self.settings;
+            hbbtv::Page::open(layer, window, place, &url, channel, settings, self.proxy.clone())
         });
         match page {
             Ok(page) => {
+                if by_hand {
+                    page.show_menu();
+                    self.title_until = None;
+                    self.browser.open = false;
+                }
                 self.hbbtv = Some(page);
-                self.title_until = None;
-                self.browser.open = false;
+                self.page_called = by_hand;
+                self.page_ready = false;
+                self.mute_page();
             }
             Err(e) => self.error = Some(e),
         }
         self.redraw_main();
+    }
+
+    fn mute_page(&self) {
+        if let Some(page) = &self.hbbtv {
+            page.mute(self.muted || self.volume == 0);
+        }
     }
 
     /// Handle des Hauptfensters und der Platz der Seite darin.
@@ -592,13 +636,27 @@ impl App {
         let window = self.window()?;
         let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else { return None };
         let size = window.inner_size();
-        Some((handle.hwnd.get(), hbbtv::Place::new(size.width, size.height, window.scale_factor())))
+        // Die Seite steht über der Leiste, nicht darauf.
+        let height = (size.height as f32 - self.bar_height).max(1.0) as u32;
+        Some((handle.hwnd.get(), hbbtv::Place::new(size.width, height, window.scale_factor())))
+    }
+
+    /// Passt die offene Seite an die Leiste an und räumt sie weg, solange eine Liste, ein
+    /// Feld oder ein Menü des Players offen ist.
+    fn arrange_page(&self) {
+        let Some(page) = &self.hbbtv else { return };
+        if let Some((_, place)) = self.hbbtv_place() {
+            page.layout(place);
+        }
+        let popup = self.main.as_ref().is_some_and(|m| egui::Popup::is_any_open(&m.egui));
+        page.cover(popup || self.browser.open || self.address.is_some() || self.settings_open);
     }
 
     fn close_hbbtv(&mut self) {
         self.page_loud = false;
         self.page_picture = false;
         self.hush();
+        self.page_ready = false;
         if self.hbbtv.take().is_some() {
             self.redraw_main();
         }
@@ -631,6 +689,7 @@ impl App {
         if let Some((started, _)) = &mut self.hbbtv_ready {
             *started = self.started;
             self.hbbtv_asked = self.started;
+            self.autostarted = self.started;
         }
     }
 
@@ -641,6 +700,10 @@ impl App {
         }
         if self.hbbtv.is_none() {
             return;
+        }
+        if request == Request::Ready {
+            self.page_ready = true;
+            return self.redraw_main();
         }
         if let Request::Play(url) = request {
             return self.play_from_page(url);
@@ -668,7 +731,8 @@ impl App {
                 vod.back_at = Some(Instant::now() + BACK_AFTER);
                 self.player.set_pause(true);
             }
-            Request::Close | Request::Play(_) | Request::Quiet(_) | Request::Picture(_) => {}
+            Request::Close | Request::Ready | Request::Play(_) => {}
+            Request::Quiet(_) | Request::Picture(_) => {}
         }
         self.redraw_main();
     }
@@ -710,10 +774,18 @@ impl App {
     /// Bei offener Seite ersetzt die Tastatur die Fernbedienung. `false`: Die Taste
     /// gehört weiter dem Player.
     fn remote_key(&mut self, key: &Key) -> bool {
-        let Some(page) = &self.hbbtv else { return false };
+        if self.hbbtv.is_none() {
+            return false;
+        }
         let code = match key {
             Key::Named(NamedKey::Escape) => {
+                // Eine wartende Seite merkt man nicht, Esc gilt dann dem Player.
+                if !self.page_called && self.vod.is_none() {
+                    return false;
+                }
                 self.leave_hbbtv();
+                // Wie am Fernseher ist die Seite danach wieder da und wartet unsichtbar.
+                self.autostarted = 0;
                 return true;
             }
             Key::Named(NamedKey::ArrowLeft) => remote::LEFT,
@@ -732,13 +804,30 @@ impl App {
                 digit @ ("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") => {
                     48 + u32::from(digit.as_bytes()[0] - b'0')
                 }
-                "f" | "m" => return false,
-                _ => return true,
+                // Die übrigen Kürzel des Players gelten auch bei offener Seite.
+                _ => return false,
             },
             _ => return true,
         };
-        page.press(code);
+        // Eine von selbst gestartete Seite bekommt erst einmal nur die Farbtasten.
+        let coloured = [remote::RED, remote::GREEN, remote::YELLOW, remote::BLUE].contains(&code);
+        if !self.page_called && !coloured {
+            return false;
+        }
+        self.press_page(code);
         true
+    }
+
+    /// Taste an die offene Seite. Die erste ruft sie auf, also muss sie auch zu sehen sein.
+    fn press_page(&mut self, code: u32) {
+        if !std::mem::replace(&mut self.page_called, true) {
+            self.title_until = None;
+            self.browser.open = false;
+            self.redraw_main();
+        }
+        if let Some(page) = &self.hbbtv {
+            page.press(code);
+        }
     }
 
     fn clear_picture(&mut self) {
@@ -1478,11 +1567,6 @@ impl App {
     }
 
     fn controls_visible(&self) -> bool {
-        // Die HbbTV-Seite bringt ihre eigene Bedienung mit, und ihr Video muss so groß
-        // sein wie sie selbst.
-        if self.hbbtv.is_some() && !self.settings_open {
-            return false;
-        }
         if self.settings_open || !self.fullscreen || self.player.path().is_none() || self.error.is_some() {
             return true;
         }
@@ -1567,9 +1651,18 @@ impl App {
             let file = std::path::Path::new(&self.location).file_name().unwrap_or_default();
             self.title.clone().unwrap_or_else(|| file.to_string_lossy().into_owned())
         });
+        // Farbtasten gibt es erst, wenn wirklich eine Seite da ist, und nie neben Liste oder
+        // Adressfeld. Die rote bleibt zum Öffnen, wenn die Seite nicht von selbst kommt.
+        let browsing = self.browser.open || self.address.is_some();
+        let colour_keys = !browsing && page && self.page_ready;
+        let closed = !page && (!self.settings.autostart || self.autostarted == self.started);
+        let red_key = colour_keys || (!browsing && hbbtv && closed);
         let view = ui::View {
             texts,
             hbbtv,
+            red_key,
+            colour_keys,
+            seek: !page && !self.live,
             player: &self.player,
             show_controls,
             has_video: gpu.video_aspect().is_some(),
@@ -1677,8 +1770,10 @@ impl App {
                 if let (Some(wall), Some(slot)) = (&wall, &self.main_slot) {
                     gpu.draw_wall(&mut pass, slot, wall);
                 } else if let Some(aspect) = gpu.video_aspect().filter(|_| !self.settings_open) {
-                    // Im Fenster liegt die Leiste unter dem Bild, im Vollbild darüber.
-                    let reserved = if self.fullscreen { 0.0 } else { self.bar_height };
+                    // Im Fenster liegt die Leiste unter dem Bild, im Vollbild darüber. Das Video
+                    // einer HbbTV-Seite muss aber immer so liegen wie die Seite selbst.
+                    let over = self.fullscreen && !page;
+                    let reserved = if over { 0.0 } else { self.bar_height };
                     let area = Rect {
                         x: 0.0,
                         y: 0.0,
@@ -1700,6 +1795,7 @@ impl App {
         for id in freed {
             main.renderer.free_texture(&id);
         }
+        self.arrange_page();
 
         for action in actions {
             self.apply(event_loop, action);
@@ -1754,19 +1850,22 @@ impl App {
                 self.volume = v.clamp(0, 150);
                 self.muted = false;
                 self.player.apply_volume(self.volume, self.muted);
+                self.mute_page();
             }
             Action::ToggleMute => {
                 self.muted = !self.muted;
                 self.player.apply_volume(self.volume, self.muted);
+                self.mute_page();
             }
             Action::ToggleFullscreen => self.set_fullscreen(!self.fullscreen),
             Action::Others(mode) => self.set_others(mode),
             Action::NextOthers => self.set_others(self.settings.others.next()),
             // Bei offener Seite ist der Knopf die rote Taste der Fernbedienung.
-            Action::Hbbtv => match &self.hbbtv {
-                Some(page) => page.press(remote::RED),
-                None => self.open_hbbtv(),
+            Action::Hbbtv => match self.hbbtv {
+                Some(_) => self.press_page(remote::RED),
+                None => self.open_hbbtv(true),
             },
+            Action::Remote(code) => self.press_page(code),
             Action::ToggleCinema => {
                 self.settings.cinema = !self.settings.cinema;
                 self.settings.save();
@@ -1989,6 +2088,7 @@ impl App {
         }
 
         self.ask_hbbtv();
+        self.autostart_hbbtv();
         self.report_vod(now);
         let state = self.player.state();
         if state != self.last_state {
@@ -2186,8 +2286,9 @@ impl ApplicationHandler<UserEvent> for App {
                 self.redraw_overlays();
             }
             UserEvent::Loaded(location, content) => self.loaded(location, content),
-            UserEvent::Prepared(started, source) => {
+            UserEvent::Prepared(started, source, live) => {
                 if started == self.started {
+                    self.live = live;
                     self.hand_over(&source);
                 }
             }

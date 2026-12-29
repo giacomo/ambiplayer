@@ -180,6 +180,12 @@ pub struct Settings {
     pub positions: BTreeMap<String, (f32, f32)>,
     /// Abweichende Lichteinstellungen je Hardware-Kennung.
     pub tuning: BTreeMap<String, Tuning>,
+    /// HTTP-Adressen, die eine HbbTV-Seite wie einen sicheren Kontext behandeln darf.
+    pub secure: BTreeSet<String>,
+    /// Eigenes Skript, das nach `hbbtv.js` in HbbTV-Seiten läuft; Pfad zur Datei.
+    pub script: String,
+    /// HbbTV-Seiten starten wie am Fernseher von selbst, ohne ihr Menü aufzuklappen.
+    pub autostart: bool,
 }
 
 impl Default for Settings {
@@ -199,8 +205,11 @@ impl Default for Settings {
             address: String::new(),
             channel: String::new(),
             zoom: 1.0,
+            autostart: true,
             positions: BTreeMap::new(),
             tuning: BTreeMap::new(),
+            secure: BTreeSet::new(),
+            script: String::new(),
         }
     }
 }
@@ -251,7 +260,9 @@ impl Settings {
                 "span_on" => s.span_on = value.trim() == "1",
                 "crop_bars" => s.crop_bars = value.trim() == "1",
                 "cinema" => s.cinema = value.trim() == "1",
+                "autostart" => s.autostart = value.trim() == "1",
                 "address" => s.address = value.trim().to_owned(),
+                "script" => s.script = value.trim().to_owned(),
                 "channel" => s.channel = value.to_owned(),
                 "cinema_level" => s.cinema_level = number.unwrap_or(s.cinema_level).clamp(0.0, 1.0),
                 "fit" => s.fit = Fit::from_code(value.trim()).unwrap_or_default(),
@@ -271,6 +282,9 @@ impl Settings {
                     if let (false, Some(x), Some(y)) = (id.is_empty(), coord(), coord()) {
                         s.positions.insert(id.to_owned(), (x, y));
                     }
+                }
+                "secure" => {
+                    s.secure.insert(value.trim().to_owned());
                 }
                 "light" => {
                     let mut parts = value.split('\t');
@@ -306,7 +320,9 @@ impl Settings {
             self.cinema_level,
             self.zoom
         );
-        for (key, value) in [("address", &self.address), ("channel", &self.channel)] {
+        out += &format!("autostart={}\n", self.autostart as u8);
+        let texts = [("address", &self.address), ("channel", &self.channel), ("script", &self.script)];
+        for (key, value) in texts {
             if !value.is_empty() {
                 out.push_str(&format!("{key}={value}\n"));
             }
@@ -316,6 +332,9 @@ impl Settings {
         }
         for id in &self.focus {
             out += &format!("focus={id}\n");
+        }
+        for address in &self.secure {
+            out += &format!("secure={address}\n");
         }
         for (id, (x, y)) in &self.positions {
             out += &format!("monitor={id}\t{x}\t{y}\n");
@@ -499,6 +518,7 @@ mod tests {
             cinema: true,
             cinema_level: 0.25,
             zoom: 0.5,
+            autostart: false,
             address: "http://host/list.m3u?a=1&b=2".into(),
             channel: "Das Erste HD".into(),
             ..Settings::default()
@@ -511,6 +531,7 @@ mod tests {
         assert_eq!((back.span_on, back.zoom, back.span), (true, 0.5, s.span));
         assert_eq!((back.fit, back.crop_bars, back.cinema), (Fit::Panorama, true, true));
         assert_eq!(back.cinema_level, 0.25);
+        assert!(!back.autostart && Settings::parse("").autostart);
         assert_eq!((back.address, back.channel), (s.address, s.channel));
         assert_eq!(back.language, Language::German);
     }
