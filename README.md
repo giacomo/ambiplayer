@@ -32,6 +32,8 @@ the [website](https://giacomo.github.io/ambiplayer/).
   that moves to the sound, on one screen or spread over several, with the ambilight following it.
 - **Playlists and live TV.** Opens M3U and M3U8 lists from a file or a network address, with a
   searchable list sorted into groups, channel switching from the keyboard, and single streams.
+- **HbbTV (early).** The red button of smart TVs: a broadcaster's portal opens over the running
+  channel, and videos from its media library play in AmbiPlayer itself.
 - **Cinema mode.** Fills the black bars around the picture on the video screen with the same
   light, also bars that are part of the film. A bar with subtitles in it stays dark, along with the
   screen next to it. Station logos and song titles off the centre stay visible
@@ -58,6 +60,7 @@ the [website](https://giacomo.github.io/ambiplayer/).
 - A graphics card with DirectX 12 support
 - [VLC media player](https://www.videolan.org/) 3.x, **64-bit**. AmbiPlayer uses its
   `libvlc.dll` for decoding and audio output.
+- For HbbTV: the Microsoft Edge WebView2 runtime (part of Windows 11)
 - To build from source: [Rust](https://rustup.rs/) 1.95 or newer with the MSVC toolchain
 
 ## Getting started
@@ -105,6 +108,7 @@ ambiplayer.exe [FILE or ADDRESS] [--fullscreen] [--mute] [--settings] [--focus]
 | <kbd>←</kbd> <kbd>→</kbd> | Seek 5 seconds |
 | <kbd>Page Down</kbd> / <kbd>Page Up</kbd> | With a list: next / previous entry. Otherwise: seek 1 minute back / forward |
 | <kbd>U</kbd> | Open an address |
+| <kbd>R</kbd> | HbbTV page of the channel, if it has one |
 | <kbd>I</kbd> | Show or hide the channel and programme card |
 | <kbd>L</kbd> | Show the list; type to search, <kbd>↑</kbd> <kbd>↓</kbd> and <kbd>Enter</kbd> to choose |
 | <kbd>↑</kbd> <kbd>↓</kbd> | Volume |
@@ -135,6 +139,28 @@ it names. Logos are kept on disk for 30 days and the guide for up to 3 hours, in
 `%LOCALAPPDATA%\AmbiPlayer\cache`; the folder can be deleted at any time. If the list names a programme guide (`url-tvg`, XMLTV, also gzipped), the list shows what
 is on, and switching brings up a card with the current and the next programme; <kbd>I</kbd> shows
 it again.
+
+## HbbTV
+
+Many broadcasters offer a portal for smart TVs with their media library and programme guide. A TV
+gets its address from the broadcast signal; internet streams do not carry it, so the playlist has
+to name it:
+
+```
+#EXTINF:-1 hbbtv="http://hbbtv.example.org/start",Channel
+https://example.org/live.m3u8
+```
+
+Once such a channel is running and its page has answered, a red **HbbTV** button appears in the
+control bar (<kbd>R</kbd>). Move through the page with the arrow keys, <kbd>Enter</kbd> and
+<kbd>Backspace</kbd> (back). <kbd>R</kbd> <kbd>G</kbd> <kbd>Y</kbd> <kbd>B</kbd> are the coloured
+keys of the remote, digits are passed on, and <kbd>Esc</kbd> closes the page. The mouse does not
+reach the page. A video started there is handed to the player and takes the place of the live
+channel until it is stopped.
+
+To decide whether to show the button, AmbiPlayer requests the page every time such a channel
+starts, so the broadcaster sees your IP address even if you never open it. Cookies and other data
+of the pages are kept in `%LOCALAPPDATA%\AmbiPlayer\cache\hbbtv`.
 
 ## One film across several screens
 
@@ -209,6 +235,7 @@ folder, the `VLC_DIR` environment variable, then the installed version.
 | `src/visualizer.rs` | Spectrum picture for songs |
 | `src/playlist.rs`, `src/playlist_ui.rs` | Playlists: reading them and the list on screen |
 | `src/guide.rs`, `src/logos.rs`, `src/cache.rs` | Programme guide, channel logos and their disk cache |
+| `src/hbbtv.rs`, `src/hbbtv.js` | HbbTV pages in WebView2 and what they expect of a TV |
 | `src/layout.rs` | Monitor arrangement and saved settings |
 | `src/gpu.rs`, `src/shader.wgsl` | Rendering |
 | `src/ui.rs`, `src/settings_ui.rs` | Control bar and settings screen |
@@ -241,6 +268,12 @@ needs no Visual C++ runtime, and the license and the notices of all used librari
 - Windows only. macOS and Linux are not supported yet.
 - Spreading a film over monitors of different heights cannot line up perfectly in every mode:
   perfect fit and panorama show small steps at the seams.
+- HbbTV has been tried with ARD (Das Erste) and ZDF only. Other pages may not work, and
+  copy-protected videos will not play.
+- Pausing or rewinding the running programme with the broadcaster's own HbbTV bar can show a black
+  picture. Close the page with <kbd>Esc</kbd> and pause in the player instead.
+- ARD's media library starts in 540p. HD is chosen in the settings of its video and may have to be
+  chosen again the next time.
 - HDR video has not been tested and may look washed out.
 - 4K playback can use more than 1 GB of memory.
 - The NVIDIA app may mistake the fullscreen windows for a game and show its overlay hint. You can

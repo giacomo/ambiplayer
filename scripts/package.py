@@ -97,6 +97,10 @@ def notices():
         ]
     for text, owners in texts.items():
         out += ["", "=" * 78, *owners, "=" * 78, "", text]
+    # Microsoft's loader is linked into the program, and its crate ships without this notice.
+    loader = (ROOT / "assets" / "WebView2-LICENSE.txt").read_text(encoding="utf-8-sig")
+    out += ["", "=" * 78, "Microsoft Edge WebView2 SDK (WebView2Loader)", "=" * 78, ""]
+    out.append(loader.replace("\r\n", "\n").strip())
     print(f"{len(packages)} libraries, {len(without)} without a license file of their own")
     return own["version"], "\n".join(out) + "\n"
 

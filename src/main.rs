@@ -9,6 +9,7 @@ mod app;
 mod cache;
 mod gpu;
 mod guide;
+mod hbbtv;
 mod i18n;
 mod layout;
 mod logos;

@@ -57,6 +57,8 @@ pub enum Action {
     Step(isize),
     /// Sender und Programm einblenden.
     Info,
+    /// Die HbbTV-Seite des Senders öffnen.
+    Hbbtv,
 }
 
 pub struct View<'a> {
@@ -86,6 +88,8 @@ pub struct View<'a> {
     pub stopped: Option<&'a str>,
     pub has_list: bool,
     pub list_open: bool,
+    /// Der laufende Sender hat eine erreichbare HbbTV-Seite.
+    pub hbbtv: bool,
     /// Einblendung zum laufenden Eintrag einer Liste.
     pub info: Option<Info<'a>>,
 }
@@ -106,7 +110,7 @@ pub struct Show<'a> {
 }
 
 /// Senderkarte unten links, wie beim Umschalten am Fernseher.
-fn banner(ui: &mut Ui, t: &Texts, info: &Info) {
+fn banner(ui: &mut Ui, t: &Texts, info: &Info, hbbtv: bool) {
     let area = ui.available_rect_before_wrap();
     let size = vec2((area.width() - 48.0).min(680.0), 112.0);
     let card = Rect::from_min_size(area.left_bottom() + vec2(24.0, -24.0 - size.y), size);
@@ -124,6 +128,12 @@ fn banner(ui: &mut Ui, t: &Texts, info: &Info) {
     };
     let accent = Color32::from_rgb(255, 165, 60);
     write(info.name.to_owned(), 23.0, Color32::WHITE, 24.0);
+    if hbbtv {
+        let dot = pos2(card.max.x - 68.0, card.min.y + 24.0);
+        text.circle_filled(dot, 7.0, RED);
+        let font = egui::FontId::proportional(14.0);
+        text.text(dot + vec2(13.0, 0.0), egui::Align2::LEFT_CENTER, "R", font, Color32::WHITE);
+    }
     match &info.now {
         Some(show) => {
             let line = format!("{}  {}  {}", t.on_now, show.time, show.title);
@@ -162,7 +172,7 @@ pub fn draw(
     let height = if view.show_controls { controls(ui, view, actions) } else { 0.0 };
     side(ui, actions);
     if let Some(info) = &view.info {
-        banner(ui, view.texts, info);
+        banner(ui, view.texts, info, view.hbbtv);
     }
 
     if let Some(title) = view.title {
@@ -203,6 +213,14 @@ fn controls(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) -> f32 {
     });
     response.response.rect.height()
 }
+
+/// Der rote Knopf der Fernbedienung.
+fn red_button(ui: &mut Ui) -> Response {
+    let text = RichText::new("HbbTV").strong().color(Color32::WHITE);
+    ui.add(egui::Button::new(text).fill(RED))
+}
+
+const RED: Color32 = Color32::from_rgb(200, 35, 45);
 
 #[derive(Clone, Copy)]
 enum Icon {
@@ -335,6 +353,9 @@ fn button_row(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
 
     ui.separator();
     screens_menu(ui, view, actions);
+    if view.hbbtv && red_button(ui).on_hover_text(t.hbbtv_hint).clicked() {
+        actions.push(Action::Hbbtv);
+    }
 
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         let label = if view.fullscreen { t.window } else { t.fullscreen };

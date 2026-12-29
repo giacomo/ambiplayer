@@ -5,7 +5,7 @@ use std::time::Duration;
 
 /// Liegt nicht im wandernden Profil. Mit `AMBIPLAYER_CONFIG` neben den Einstellungen,
 /// damit Tests den echten Speicher nicht anfassen.
-fn folder() -> Option<PathBuf> {
+pub(crate) fn folder() -> Option<PathBuf> {
     if let Some(config) = std::env::var_os("AMBIPLAYER_CONFIG") {
         return Some(PathBuf::from(config).with_file_name("cache"));
     }

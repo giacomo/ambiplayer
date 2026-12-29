@@ -433,6 +433,10 @@ impl Player {
         }
     }
 
+    pub fn set_pause(&mut self, pause: bool) {
+        unsafe { (self.api.libvlc_media_player_set_pause)(self.player, pause as c_int) };
+    }
+
     pub fn toggle_pause(&mut self) {
         match self.state() {
             State::Playing | State::Loading => unsafe {
