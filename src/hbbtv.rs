@@ -51,6 +51,19 @@ pub mod key {
     pub const GREEN: u32 = 404;
     pub const YELLOW: u32 = 405;
     pub const BLUE: u32 = 406;
+
+    /// Die Gruppe, mit der eine Seite diese Taste anmeldet (`keyset.setValue`).
+    pub fn group(code: u32) -> u32 {
+        match code {
+            RED => 0x1,
+            GREEN => 0x2,
+            YELLOW => 0x4,
+            BLUE => 0x8,
+            // Ziffern, sonst Pfeile, OK und Zurück.
+            48..=57 => 0x100,
+            _ => 0x10,
+        }
+    }
     pub const BACK: u32 = 461;
     pub const ENTER: u32 = 13;
     pub const LEFT: u32 = 37;
@@ -65,6 +78,8 @@ pub enum Request {
     Close,
     /// Die Seite ist geladen.
     Ready,
+    /// Die Tastengruppen, die die Seite haben will.
+    Keys(u32),
     /// Ein Video aus der Seite, das der Player abspielen soll.
     Play(String),
     Resume,
@@ -82,6 +97,7 @@ fn request(message: &str) -> Option<Request> {
     let message: Value = serde_json::from_str(message).ok()?;
     Some(match message["do"].as_str()? {
         "close" => Request::Close,
+        "keys" => Request::Keys(u32::try_from(message["mask"].as_u64()?).ok()?),
         "play" => Request::Play(message["url"].as_str().filter(|u| is_web(u))?.to_owned()),
         "resume" => Request::Resume,
         "pause" => Request::Pause,
@@ -867,6 +883,9 @@ mod tests {
         assert_eq!(request(play), Some(Request::Play("https://a.de/x.mp4".into())));
         assert_eq!(request(r#"{"do":"seek","ms":1500.7}"#), Some(Request::Seek(1500)));
         assert_eq!(request(r#"{"do":"close"}"#), Some(Request::Close));
+        assert_eq!(request(r#"{"do":"keys","mask":63}"#), Some(Request::Keys(63)));
+        assert_eq!(request(r#"{"do":"keys","mask":-1}"#), None);
+        assert!(63 & key::group(38) != 0 && 63 & key::group(51) == 0);
         assert_eq!(request(r#"{"do":"quiet","on":true}"#), Some(Request::Quiet(true)));
         assert_eq!(request(r#"{"do":"picture","on":true}"#), Some(Request::Picture(true)));
         assert_eq!(request(r#"{"do":"play","url":"file:///c:/x"}"#), None);

@@ -29,6 +29,12 @@
   const nothing = () => {};
   const list = (items) => Object.assign(items, { item: (i) => items[i] ?? null });
 
+  // Welche Tasten die Seite haben will, muss der Player wissen. Jedes neue Dokument fängt
+  // ohne welche an.
+  let wanted = 0;
+  const want = (mask) => tell({ do: 'keys', mask: (wanted = Number(mask) || 0) });
+  if (window === window.top) want(0);
+
   // Die Kennung aus dem Sendesignal kennt nur die Playlist, sonst bleibt sie 0.
   const [onid, tsid, sid] = __TRIPLET__;
   const channel = {
@@ -52,8 +58,9 @@
       keyset: {
         RED: 0x1, GREEN: 0x2, YELLOW: 0x4, BLUE: 0x8, NAVIGATION: 0x10, VCR: 0x20,
         SCROLL: 0x40, INFO: 0x80, NUMERIC: 0x100, ALPHA: 0x200, OTHER: 0x400,
-        value: 0,
-        setValue(value) { this.value = value; return value; },
+        get value() { return wanted; },
+        set value(mask) { want(mask); },
+        setValue(value) { want(value); return value; },
       },
     },
   };

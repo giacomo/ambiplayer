@@ -167,6 +167,8 @@ pub struct App {
     page_called: bool,
     /// Die offene Seite ist geladen.
     page_ready: bool,
+    /// Tastengruppen, die sie angemeldet hat.
+    page_keys: u32,
     /// Start und Adresse, für die eine Seite geantwortet hat.
     hbbtv_ready: Option<(u64, String)>,
     overlays: Vec<Overlay>,
@@ -295,6 +297,7 @@ impl App {
             autostarted: 0,
             page_called: false,
             page_ready: false,
+            page_keys: 0,
             hbbtv_ready: None,
             overlays: Vec::new(),
             main: None,
@@ -618,6 +621,7 @@ impl App {
                 self.hbbtv = Some(page);
                 self.page_called = by_hand;
                 self.page_ready = false;
+                self.page_keys = 0;
                 self.mute_page();
             }
             Err(e) => self.error = Some(e),
@@ -657,6 +661,7 @@ impl App {
         self.page_picture = false;
         self.hush();
         self.page_ready = false;
+        self.page_keys = 0;
         if self.hbbtv.take().is_some() {
             self.redraw_main();
         }
@@ -701,6 +706,10 @@ impl App {
         if self.hbbtv.is_none() {
             return;
         }
+        if let Request::Keys(mask) = request {
+            self.page_keys = mask;
+            return;
+        }
         if request == Request::Ready {
             self.page_ready = true;
             return self.redraw_main();
@@ -731,7 +740,7 @@ impl App {
                 vod.back_at = Some(Instant::now() + BACK_AFTER);
                 self.player.set_pause(true);
             }
-            Request::Close | Request::Ready | Request::Play(_) => {}
+            Request::Close | Request::Ready | Request::Keys(_) | Request::Play(_) => {}
             Request::Quiet(_) | Request::Picture(_) => {}
         }
         self.redraw_main();
@@ -809,9 +818,10 @@ impl App {
             },
             _ => return true,
         };
-        // Eine von selbst gestartete Seite bekommt erst einmal nur die Farbtasten.
+        // Wie am Fernseher bekommt eine von selbst gestartete Seite die Tasten, die sie
+        // angemeldet hat, und immer die Farbtasten.
         let coloured = [remote::RED, remote::GREEN, remote::YELLOW, remote::BLUE].contains(&code);
-        if !self.page_called && !coloured {
+        if !self.page_called && !coloured && self.page_keys & remote::group(code) == 0 {
             return false;
         }
         self.press_page(code);

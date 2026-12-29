@@ -160,19 +160,20 @@ Once such a channel is running and its page has answered, the page starts by its
 once neither the channel list nor the channel card is on screen. When it has loaded, the four
 coloured keys of the remote appear as buttons in the control bar; while the channel list is open
 they are gone. The page waits unseen or shows its hint; the red button or <kbd>R</kbd> opens its
-menu. Until then only the coloured keys go to the page, all others stay with the player. After that,
-move through the page with the arrow keys, <kbd>Enter</kbd> and <kbd>Backspace</kbd> (back).
-<kbd>R</kbd> <kbd>G</kbd> <kbd>Y</kbd> <kbd>B</kbd> are the same keys on the keyboard. Digits are
-passed on, and There is never anything to close: <kbd>Esc</kbd> puts away a page you have called up,
-which then starts over and waits unseen again (with `autostart=0` it stays closed until you press
-the red button). The mouse does not reach the page. The page sits above the control bar, which keeps
-its buttons but leaves out the seek bar. In full screen the bar comes up when you move the mouse,
-and the page shrinks for as long as it is there. While the channel list, the address field or a menu
-of the bar is open, the page steps aside. A video started there is handed to the player and takes
-the place of the live channel until it is stopped. Pages that use HTML5 video hand over their DASH
-and HLS streams the same way. Intros and ads stay in the page: the channel pauses as long as the
-page itself can be heard, and the ambilight takes its colours from the page while such a video fills
-it.
+menu. As on a TV, the page gets the keys it has asked for, and always the coloured ones; many pages
+ask for the arrows, which then no longer change the volume. All other keys stay with the player.
+Once you have used the page, it gets the arrow keys in any case. Move through it with the arrow
+keys, <kbd>Enter</kbd> and <kbd>Backspace</kbd> (back). <kbd>R</kbd> <kbd>G</kbd> <kbd>Y</kbd>
+<kbd>B</kbd> are the same keys on the keyboard. Digits are passed on too. There is never anything to
+close: <kbd>Esc</kbd> puts away a page you have called up, which then starts over and waits unseen
+again (with `autostart=0` it stays closed until you press the red button). The mouse does not reach
+the page. The page sits above the control bar, which keeps its buttons but leaves out the seek bar.
+In full screen the bar comes up when you move the mouse, and the page shrinks for as long as it is
+there. While the channel list, the address field or a menu of the bar is open, the page steps aside.
+A video started there is handed to the player and takes the place of the live channel until it is
+stopped. Pages that use HTML5 video hand over their DASH and HLS streams the same way. Intros and
+ads stay in the page: the channel pauses as long as the page itself can be heard, and the ambilight
+takes its colours from the page while such a video fills it.
 
 To decide whether to show the button, AmbiPlayer requests the page every time such a channel starts,
 and then runs it, including whatever tracking it does, so the broadcaster sees your IP address even
