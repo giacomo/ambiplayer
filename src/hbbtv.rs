@@ -33,6 +33,7 @@ use windows::core::{HSTRING, IUnknown, Interface, PWSTR, w};
 use winit::event_loop::EventLoopProxy;
 
 use crate::app::UserEvent;
+use crate::vlc::Frame;
 
 const AGENT: &str = "HbbTV/1.5.1 (+DRM; AmbiPlayer; AmbiPlayer; 0.4; ; ;)";
 /// Für diese Breite sind die Seiten gezeichnet.
@@ -67,6 +68,8 @@ pub enum Request {
     Seek(i64),
     /// Die Seite spielt selbst Ton (oder wieder nicht mehr).
     Quiet(bool),
+    /// Die Seite zeigt selbst ein Video, das sie füllt (oder wieder nicht mehr).
+    Picture(bool),
 }
 
 /// Liest eine Nachricht aus `hbbtv.js`.
@@ -80,6 +83,7 @@ fn request(message: &str) -> Option<Request> {
         "stop" => Request::Stop,
         "seek" => Request::Seek(message["ms"].as_f64()? as i64),
         "quiet" => Request::Quiet(message["on"].as_bool()?),
+        "picture" => Request::Picture(message["on"].as_bool()?),
         _ => return None,
     })
 }
@@ -387,6 +391,7 @@ fn show(
         controller.cast::<ICoreWebView2Controller2>()?.SetDefaultBackgroundColor(clear)?;
         controller.SetIsVisible(true)?;
         guard(&webview, &setup.proxy)?;
+        pictures(&webview, &setup.proxy)?;
         call_up(&webview)?;
         *shared.view.borrow_mut() =
             Some(View { composition, controller, webview: webview.clone() });
@@ -426,6 +431,45 @@ fn call_up(webview: &ICoreWebView2) -> windows::core::Result<()> {
     let mut token = 0;
     // SAFETY: wie oben.
     unsafe { webview.add_NavigationCompleted(&loaded, &mut token) }
+}
+
+/// Nimmt die Bilder an, die die Seite von sich selbst schickt (siehe `Page::picture`).
+fn pictures(webview: &ICoreWebView2, proxy: &EventLoopProxy<UserEvent>) -> windows::core::Result<()> {
+    let proxy = proxy.clone();
+    let handler = DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |webview, args| {
+        let (Some(webview), Some(args)) = (webview, args) else { return Ok(()) };
+        let mut text = PWSTR::null();
+        // SAFETY: `take_pwstr` gibt die gelieferte Zeichenkette wieder frei.
+        unsafe { args.ParameterObjectAsJson(&mut text)? };
+        let Ok(sent) = serde_json::from_str::<Value>(&take_pwstr(text)) else { return Ok(()) };
+        if let Some(frame) = sent["data"].as_str().and_then(picture) {
+            let _ = proxy.send_event(UserEvent::PageFrame(frame));
+        }
+        // Erst nach der Bestätigung kommt das nächste.
+        let seen = json!({ "sessionId": sent["sessionId"] });
+        devtools(&webview, "Page.screencastFrameAck", &seen, |_| Ok(()))
+    }));
+    // SAFETY: Aufrufe auf dem Thread, dem die Ansicht gehört.
+    unsafe {
+        let sent = webview.GetDevToolsProtocolEventReceiver(w!("Page.screencastFrame"))?;
+        let mut token = 0;
+        sent.add_DevToolsProtocolEventReceived(&handler, &mut token)?;
+    }
+    devtools(webview, "Page.enable", &json!({}), |_| Ok(()))
+}
+
+/// Ein JPEG in Base64 als Bild, wie es der Player auch vom Video bekommt.
+fn picture(data: &str) -> Option<Frame> {
+    let bytes = BASE64.decode(data).ok()?;
+    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()?;
+    let image = image.to_rgba8();
+    let mut frame = Frame::default();
+    let canvas = frame.canvas(image.width(), image.height());
+    for (to, from) in canvas.chunks_exact_mut(4).zip(image.pixels()) {
+        let [r, g, b, a] = from.0;
+        to.copy_from_slice(&[b, g, r, a]);
+    }
+    Some(frame)
 }
 
 /// Die Seite kommt von irgendwo aus dem Netz: nichts speichern, nichts öffnen.
@@ -538,6 +582,21 @@ impl Page {
         self.run(&format!("window.__apMedia && window.__apMedia({state}, {position}, {length})"));
     }
 
+    /// Die Seite schickt laufend verkleinerte Bilder von sich, fürs Ambilight.
+    pub fn picture(&self, on: bool) {
+        let view = self.0.view.borrow();
+        let Some(view) = view.as_ref() else { return };
+        let (method, params) = if on {
+            let size = json!({ "format": "jpeg", "quality": 80, "maxWidth": 640, "maxHeight": 360 });
+            ("Page.startScreencast", size)
+        } else {
+            ("Page.stopScreencast", json!({}))
+        };
+        if let Err(e) = devtools(&view.webview, method, &params, |_| Ok(())) {
+            eprintln!("hbbtv: {e}");
+        }
+    }
+
     /// Drückt eine Taste der Fernbedienung.
     pub fn press(&self, code: u32) {
         self.run(&format!("window.__apKey && window.__apKey({code})"));
@@ -596,6 +655,7 @@ mod tests {
         assert_eq!(request(r#"{"do":"seek","ms":1500.7}"#), Some(Request::Seek(1500)));
         assert_eq!(request(r#"{"do":"close"}"#), Some(Request::Close));
         assert_eq!(request(r#"{"do":"quiet","on":true}"#), Some(Request::Quiet(true)));
+        assert_eq!(request(r#"{"do":"picture","on":true}"#), Some(Request::Picture(true)));
         assert_eq!(request(r#"{"do":"play","url":"file:///c:/x"}"#), None);
         assert_eq!(request(r#"{"do":"format"}"#), None);
         assert_eq!(request("close"), None);

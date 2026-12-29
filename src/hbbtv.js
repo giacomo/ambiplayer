@@ -246,38 +246,54 @@
       return now;
     };
 
-    // Ton, den die Seite selbst spielt: So lange hält der Player den Sender an.
-    const loud = new Set();
-    const watched = new WeakSet();
-    let hushed = false;
-    let calm = 0;
+    // Was die Seite selbst abspielt. Solange man es hört, hält der Player den Sender an;
+    // füllt es die Seite, holt er sich davon das Bild fürs Ambilight.
+    const own = new Set();
     const audible = (element) => !taken.has(element) && !element.paused && !element.ended
       && !element.muted && element.volume > 0 && !(element.duration < 1);
-    const listen = (element) => {
-      if (element && audible(element)) loud.add(element);
-      for (const other of loud) if (!audible(other)) loud.delete(other);
-      if (loud.size > 0) {
-        clearTimeout(calm);
-        calm = 0;
-        if (!hushed) {
-          hushed = true;
-          tell({ do: 'quiet', on: true });
-        }
-      } else if (hushed && !calm) {
-        // Zwischen zwei Spots soll der Sender nicht kurz dazwischenreden.
-        calm = setTimeout(() => {
-          calm = 0;
-          hushed = false;
-          tell({ do: 'quiet', on: false });
-        }, 3000);
+    const fills = (element) => {
+      if (taken.has(element) || element.tagName !== 'VIDEO' || element.paused || element.ended) {
+        return false;
       }
+      const box = element.getBoundingClientRect();
+      return box.width * box.height >= 0.5 * innerWidth * innerHeight;
+    };
+    // Meldet Änderungen; das Ende erst mit Verzug, damit zwischen zwei Spots nichts springt.
+    const changes = (what, delay) => {
+      let told = false;
+      let timer = 0;
+      return (on) => {
+        if (on) {
+          clearTimeout(timer);
+          timer = 0;
+          if (!told) {
+            told = true;
+            tell({ do: what, on });
+          }
+        } else if (told && !timer) {
+          timer = setTimeout(() => {
+            timer = 0;
+            told = false;
+            tell({ do: what, on });
+          }, delay);
+        }
+      };
+    };
+    const quiet = changes('quiet', 3000);
+    const picture = changes('picture', 1500);
+    const listen = () => {
+      const playing = [...own];
+      quiet(playing.some(audible));
+      picture(playing.some(fills));
     };
     const watch = (element) => {
-      if (watched.has(element)) return;
-      watched.add(element);
-      for (const name of ['playing', 'pause', 'ended', 'emptied', 'volumechange']) {
-        element.addEventListener(name, () => listen(element));
+      if (!own.has(element)) {
+        own.add(element);
+        for (const name of ['playing', 'pause', 'ended', 'emptied', 'volumechange']) {
+          element.addEventListener(name, listen);
+        }
       }
+      listen();
     };
 
     if (element5) {
@@ -379,7 +395,6 @@
             if (name === 'play' || name === 'playing') native.pause.call(element);
           } else if (name === 'playing' || name === 'pause' || name === 'ended') {
             watch(element);
-            listen(element);
           }
         }, true);
       }
@@ -460,7 +475,8 @@
     addEventListener('pagehide', () => {
       leave();
       if (hosted) drop(hosted);
-      if (hushed) tell({ do: 'quiet', on: false });
+      tell({ do: 'quiet', on: false });
+      tell({ do: 'picture', on: false });
     });
     for (const [name, key] of [['playPosition', 'position'], ['playTime', 'length'], ['speed', 'speed']]) {
       if (!(name in prototype)) {

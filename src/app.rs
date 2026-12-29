@@ -54,6 +54,8 @@ const REPORT_EVERY: Duration = Duration::from_millis(500);
 
 pub enum UserEvent {
     Frame,
+    /// Ein Bild der HbbTV-Seite, während sie selbst ein Video zeigt.
+    PageFrame(Frame),
     Picked(Option<PathBuf>),
     /// Eine Liste ist gelesen: ihr Ort und was darin steht.
     Loaded(String, Result<Content, String>),
@@ -153,6 +155,8 @@ pub struct App {
     page_loud: bool,
     /// Der Sender steht deswegen.
     hushed: bool,
+    /// Das Bild fürs Ambilight kommt gerade von der Seite.
+    page_picture: bool,
     /// Zu diesem Start wurde die Seite schon abgefragt.
     hbbtv_asked: u64,
     /// Start und Adresse, für die eine Seite geantwortet hat.
@@ -276,6 +280,7 @@ impl App {
             vod: None,
             page_loud: false,
             hushed: false,
+            page_picture: false,
             hbbtv_asked: 0,
             hbbtv_ready: None,
             overlays: Vec::new(),
@@ -589,6 +594,7 @@ impl App {
 
     fn close_hbbtv(&mut self) {
         self.page_loud = false;
+        self.page_picture = false;
         self.hush();
         if self.hbbtv.take().is_some() {
             self.redraw_main();
@@ -636,6 +642,13 @@ impl App {
         if let Request::Play(url) = request {
             return self.play_from_page(url);
         }
+        if let Request::Picture(on) = request {
+            self.page_picture = on;
+            if let Some(page) = &self.hbbtv {
+                page.picture(on);
+            }
+            return;
+        }
         if let Request::Quiet(on) = request {
             self.page_loud = on;
             return self.hush();
@@ -652,7 +665,7 @@ impl App {
                 vod.back_at = Some(Instant::now() + BACK_AFTER);
                 self.player.set_pause(true);
             }
-            Request::Close | Request::Play(_) | Request::Quiet(_) => {}
+            Request::Close | Request::Play(_) | Request::Quiet(_) | Request::Picture(_) => {}
         }
         self.redraw_main();
     }
@@ -2014,7 +2027,7 @@ impl App {
         }
 
         self.check_sound_only(state);
-        if self.visual_on {
+        if self.visual_on && !self.page_picture {
             self.draw_visual();
         }
 
@@ -2136,6 +2149,11 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Frame => {
+                if self.page_picture {
+                    // Abholen muss man es trotzdem, sonst meldet der Player keine mehr.
+                    self.player.with_new_frame(|_| {});
+                    return;
+                }
                 let Some(gpu) = &mut self.gpu else { return };
                 let light = &mut self.light;
                 let fresh = self.player.with_new_frame(|frame| {
@@ -2153,6 +2171,16 @@ impl ApplicationHandler<UserEvent> for App {
                     self.redraw_main();
                     self.redraw_overlays();
                 }
+            }
+            UserEvent::PageFrame(frame) => {
+                let Some(gpu) = self.gpu.as_mut().filter(|_| self.page_picture) else { return };
+                gpu.upload_frame(&frame);
+                self.light.analyze(&frame);
+                gpu.set_video_aspect(Some(frame.width as f32 / frame.height as f32));
+                gpu.set_mask(&self.light.mask);
+                self.advance_light();
+                self.redraw_main();
+                self.redraw_overlays();
             }
             UserEvent::Loaded(location, content) => self.loaded(location, content),
             UserEvent::Prepared(started, source) => {
