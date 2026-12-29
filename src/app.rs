@@ -1974,8 +1974,14 @@ impl App {
         }
 
         let level = self.player.volume();
-        // Auch das Stummschalten geht verloren, solange die Tonausgabe noch nicht steht.
-        let wrong = self.muted || (level >= 0 && level != self.volume);
+        let silent = self.player.muted();
+        // Solange es noch keine Tonausgabe gibt, läuft die Frist nicht ab.
+        if state == State::Playing && silent.is_none() {
+            self.enforce_volume_until = now + Duration::from_secs(2);
+        }
+        // Auch das Stummschalten geht verloren, solange die Tonausgabe noch nicht steht. Und
+        // Windows merkt sich je Programm, ob es stumm war: Das muss der Knopf überstimmen.
+        let wrong = self.muted || silent == Some(true) || (level >= 0 && level != self.volume);
         if now < self.enforce_volume_until && wrong {
             self.player.apply_volume(self.volume, self.muted);
         }

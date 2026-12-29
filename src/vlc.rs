@@ -93,6 +93,7 @@ api! {
     libvlc_audio_set_volume: fn(Handle, c_int) -> c_int;
     libvlc_audio_get_volume: fn(Handle) -> c_int;
     libvlc_audio_set_mute: fn(Handle, c_int);
+    libvlc_audio_get_mute: fn(Handle) -> c_int;
     libvlc_audio_get_track: fn(Handle) -> c_int;
     libvlc_audio_set_track: fn(Handle, c_int) -> c_int;
     libvlc_audio_get_track_description: fn(Handle) -> *mut TrackDescription;
@@ -478,6 +479,15 @@ impl Player {
     /// Lautstärke der Tonausgabe, -1 solange es noch keine gibt.
     pub fn volume(&self) -> i32 {
         unsafe { (self.api.libvlc_audio_get_volume)(self.player) }
+    }
+
+    /// Ob die Tonausgabe stumm ist; `None`, solange es noch keine gibt.
+    pub fn muted(&self) -> Option<bool> {
+        match unsafe { (self.api.libvlc_audio_get_mute)(self.player) } {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
     }
 
     pub fn apply_volume(&self, volume: i32, muted: bool) {
