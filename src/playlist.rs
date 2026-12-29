@@ -24,6 +24,8 @@ pub struct Entry {
     pub logo: String,
     /// Startseite des Senders für HbbTV (`hbbtv`), leer ohne Angebot.
     pub hbbtv: String,
+    /// Kennung des Senders im Sendesignal, `onid.tsid.sid` (`hbbtv-triplet`), oder leer.
+    pub triplet: String,
 }
 
 #[derive(Debug)]
@@ -59,7 +61,7 @@ fn decode(bytes: Vec<u8>) -> String {
 }
 
 /// Löst eine Angabe aus der Liste relativ zu deren Ort auf.
-fn resolve(base: &str, location: &str) -> String {
+pub(crate) fn resolve(base: &str, location: &str) -> String {
     if is_url(location) {
         return location.to_owned();
     }
@@ -118,6 +120,7 @@ pub fn parse(text: &str, base: &str) -> Content {
         id: String::new(),
         logo: String::new(),
         hbbtv: String::new(),
+        triplet: String::new(),
     };
     let mut entry = empty();
     for line in lines() {
@@ -132,6 +135,7 @@ pub fn parse(text: &str, base: &str) -> Content {
             entry.group = attribute(attributes, "group-title").to_owned();
             entry.id = attribute(attributes, "tvg-id").to_owned();
             entry.hbbtv = attribute(attributes, "hbbtv").to_owned();
+            entry.triplet = attribute(attributes, "hbbtv-triplet").to_owned();
             let logo = attribute(attributes, "tvg-logo");
             entry.logo = if logo.is_empty() { String::new() } else { resolve(base, logo) };
         } else if let Some(name) = line.strip_prefix("#EXTGRP:") {
@@ -357,7 +361,7 @@ mod tests {
     const CHANNELS: &str = "#EXTM3U url-tvg=\"http://host/epg.xml\"\r\n\
         #EXTINF:-1 tvg-id=\"a\" tvg-name=\"One, two\" tvg-logo=\"/logo/a.png\" group-title=\"DE · Öffentlich\",Das Erste HD\r\n\
         http://host:5173/api/live/a.m3u8\r\n\
-        #EXTINF:-1 group-title=\"Sport\" hbbtv=\"http://a.de/x?b=1,2\",Sport 1\r\n\
+        #EXTINF:-1 group-title=\"Sport\" hbbtv=\"http://a.de/x?b=1,2\" hbbtv-triplet=\"1.2.3\",Sport 1\r\n\
         /live/b.m3u8\r\n\
         c.ts?x=1\r\n";
 
@@ -375,6 +379,7 @@ mod tests {
         assert_eq!((e[0].title.as_str(), e[0].group.as_str()), ("Das Erste HD", "DE · Öffentlich"));
         assert_eq!(e[1].location, "http://host:5173/live/b.m3u8");
         assert_eq!((e[1].title.as_str(), e[1].hbbtv.as_str()), ("Sport 1", "http://a.de/x?b=1,2"));
+        assert_eq!((e[0].triplet.as_str(), e[1].triplet.as_str()), ("", "1.2.3"));
         assert_eq!((e[0].id.as_str(), e[0].logo.as_str()), ("a", "http://host:5173/logo/a.png"));
         assert_eq!((e[1].id.as_str(), e[1].logo.as_str()), ("", ""));
         let Content::List { guide, .. } = parse(CHANNELS, "http://x/l.m3u") else { panic!() };

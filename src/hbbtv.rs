@@ -29,6 +29,7 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVisual2,
 };
+use ureq::ResponseExt;
 use windows::core::{HSTRING, IUnknown, Interface, PWSTR, w};
 use winit::event_loop::EventLoopProxy;
 
@@ -101,21 +102,48 @@ fn for_tv(content_type: &str, body: &str) -> bool {
         || ["oipf", "video/broadcast", "//hbbtv//"].iter().any(|mark| body.contains(mark))
 }
 
-/// Fragt die Adresse einmal ab, ohne etwas daraus auszuführen. Blockiert,
-/// gehört also in einen eigenen Thread.
+/// Wohin eine Seite sofort weiterleitet (`<meta http-equiv="refresh">`).
+fn refresh(body: &str) -> Option<&str> {
+    // Nur die Buchstaben werden klein, die Stellen bleiben dieselben.
+    let lower = body.to_ascii_lowercase();
+    lower.match_indices("<meta").find_map(|(start, _)| {
+        let end = start + lower[start..].find('>')?;
+        let tag = &lower[start..end];
+        if !tag.contains("http-equiv=\"refresh\"") && !tag.contains("http-equiv='refresh'") {
+            return None;
+        }
+        let target = body[start + tag.find("url=")? + 4..end].trim_start_matches(['\'', '"']);
+        let target = target.split(['\'', '"']).next().unwrap_or_default().trim();
+        Some(target).filter(|t| !t.is_empty())
+    })
+}
+
+/// Fragt die Adresse ab, ohne etwas daraus auszuführen. Blockiert, gehört also in einen
+/// eigenen Thread.
 pub fn available(url: &str) -> bool {
-    if !is_web(url) {
-        return false;
+    let mut url = url.to_owned();
+    // Manche Sender leiten erst weiter, und die Fernseherseite steht dahinter. Die Zahl ist
+    // begrenzt, damit sich zwei Seiten nicht endlos hin- und herschicken.
+    for _ in 0..3 {
+        if !is_web(&url) {
+            return false;
+        }
+        let request = crate::playlist::agent().get(&url).header("User-Agent", AGENT);
+        let Ok(mut response) = request.call() else { return false };
+        let kind = response.headers().get("content-type").and_then(|v| v.to_str().ok());
+        let kind = kind.unwrap_or_default().to_owned();
+        let mut body = Vec::new();
+        if response.body_mut().as_reader().take(PEEK).read_to_end(&mut body).is_err() {
+            return false;
+        }
+        let body = String::from_utf8_lossy(&body);
+        if for_tv(&kind, &body) {
+            return true;
+        }
+        let Some(next) = refresh(&body) else { return false };
+        url = crate::playlist::resolve(&response.get_uri().to_string(), next);
     }
-    let request = crate::playlist::agent().get(url).header("User-Agent", AGENT);
-    let Ok(mut response) = request.call() else { return false };
-    let kind = response.headers().get("content-type").and_then(|v| v.to_str().ok());
-    let kind = kind.unwrap_or_default().to_owned();
-    let mut body = Vec::new();
-    if response.body_mut().as_reader().take(PEEK).read_to_end(&mut body).is_err() {
-        return false;
-    }
-    for_tv(&kind, &String::from_utf8_lossy(&body))
+    false
 }
 
 /// Fernseherseiten tragen einen Typ, den Chromium nicht anzeigt, sondern speichern
@@ -247,6 +275,30 @@ impl Place {
         let (x, y, width, height) = field(width, height);
         let zoom = f64::from(width.max(1)) / (WIDTH * scale);
         Self { x, y, width, height, zoom }
+    }
+}
+
+/// Der laufende Sender, wie ihn die Seite zu sehen bekommt.
+#[derive(Clone, Copy)]
+pub struct Channel<'a> {
+    pub name: &'a str,
+    /// `onid.tsid.sid` aus der Playlist, oder leer.
+    pub triplet: &'a str,
+}
+
+/// `hbbtv.js` mit den Angaben zum Sender.
+fn script(channel: Channel) -> String {
+    let [onid, tsid, sid] = triplet(channel.triplet);
+    SHIM.replace("__TRIPLET__", &format!("[{onid}, {tsid}, {sid}]"))
+        .replace("__CHANNEL__", &quoted(channel.name))
+}
+
+/// Die drei Zahlen der Kennung, lauter Nullen, wenn sie fehlt oder nicht stimmt.
+fn triplet(text: &str) -> [u16; 3] {
+    let parts: Vec<_> = text.split('.').map(|p| p.trim().parse::<u16>()).collect();
+    match parts[..] {
+        [Ok(onid), Ok(tsid), Ok(sid)] => [onid, tsid, sid],
+        _ => [0; 3],
     }
 }
 
@@ -417,16 +469,25 @@ fn execute(webview: &ICoreWebView2, js: &str) -> windows::core::Result<()> {
 /// Am Fernseher wartet die Seite unsichtbar auf die rote Taste. Die wurde schon
 /// gedrückt, um sie zu öffnen, also bekommt die erste geladene Seite sie nach.
 fn call_up(webview: &ICoreWebView2) -> windows::core::Result<()> {
-    let mut waiting = true;
+    let waiting = Rc::new(Cell::new(true));
     let loaded = NavigationCompletedEventHandler::create(Box::new(move |webview, _| {
-        match webview.filter(|_| std::mem::take(&mut waiting)) {
-            // Die Seiten richten ihre Tasten erst kurz nach dem Laden ein.
-            Some(webview) => execute(
-                &webview,
-                &format!("setTimeout(() => window.__apKey && window.__apKey({}), 700)", key::RED),
-            ),
-            None => Ok(()),
-        }
+        let Some(webview) = webview.filter(|_| waiting.get()) else { return Ok(()) };
+        // Die Seiten richten ihre Tasten erst kurz nach dem Laden ein. Auf einer bloßen
+        // Weiterleitung käme die Taste nie an, dann gilt die Seite dahinter.
+        let js = format!(
+            "document.querySelector('meta[http-equiv=\"refresh\" i]') ? false : \
+             (setTimeout(() => window.__apKey && window.__apKey({}), 700), true)",
+            key::RED
+        );
+        let waiting = waiting.clone();
+        let done = ExecuteScriptCompletedHandler::create(Box::new(move |_, result| {
+            if result == "true" {
+                waiting.set(false);
+            }
+            Ok(())
+        }));
+        // SAFETY: Aufruf auf dem Thread, dem die Ansicht gehört.
+        unsafe { webview.ExecuteScript(&HSTRING::from(js), &done) }
     }));
     let mut token = 0;
     // SAFETY: wie oben.
@@ -532,7 +593,7 @@ impl Page {
         window: isize,
         place: Place,
         url: &str,
-        channel: &str,
+        channel: Channel,
         proxy: EventLoopProxy<UserEvent>,
     ) -> Result<Self, String> {
         if !is_web(url) {
@@ -556,7 +617,7 @@ impl Page {
         let setup = Setup {
             window,
             url: url.to_owned(),
-            script: SHIM.replace("__CHANNEL__", &quoted(channel)),
+            script: script(channel),
             proxy,
         };
         start(shared, setup).map_err(failed)?;
@@ -623,11 +684,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn channel_identifier_from_the_playlist() {
+        assert_eq!(triplet("1.2.3"), [1, 2, 3]);
+        for wrong in ["", "1.2", "1.2.3.4", "a.b.c", "1.2.70000", "1); alert(1"] {
+            assert_eq!(triplet(wrong), [0; 3], "{wrong}");
+        }
+        let js = script(Channel { name: "One", triplet: "1.2.3" });
+        assert!(js.contains("= [1, 2, 3];") && js.contains("name: \"One\""));
+    }
+
+    #[test]
     fn only_television_pages_count() {
         assert!(for_tv("application/vnd.hbbtv.xhtml+xml; charset=UTF-8", ""));
         assert!(for_tv("text/html", "<object type=\"application/oipfApplicationManager\">"));
         assert!(!for_tv("text/html", "<html><body>Homepage</body></html>"));
         assert!(!for_tv("application/xml", "<Error>AccessDenied</Error>"));
+    }
+
+    #[test]
+    fn a_redirecting_start_page_is_followed() {
+        let page = "<head><META HTTP-EQUIV=\"Refresh\" content=\"0; URL=/App/index.html\">";
+        assert_eq!(refresh(page), Some("/App/index.html"));
+        assert_eq!(refresh("<meta http-equiv='refresh' content='1;url=b.html'/>"), Some("b.html"));
+        assert_eq!(refresh("<meta http-equiv=\"refresh\" content=\"30\">"), None);
+        assert_eq!(refresh("<meta charset=\"utf-8\"><a href=\"?url=x\">"), None);
     }
 
     #[test]

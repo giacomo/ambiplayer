@@ -151,6 +151,9 @@ to name it:
 https://example.org/live.m3u8
 ```
 
+Some pages need to know which channel they belong to. A TV reads that from the broadcast signal,
+here the playlist can name it: `hbbtv-triplet="onid.tsid.sid"`, the channel's DVB identifiers.
+
 Once such a channel is running and its page has answered, a red **HbbTV** button appears in the
 control bar (<kbd>R</kbd>). Move through the page with the arrow keys, <kbd>Enter</kbd> and
 <kbd>Backspace</kbd> (back). <kbd>R</kbd> <kbd>G</kbd> <kbd>Y</kbd> <kbd>B</kbd> are the coloured
@@ -270,12 +273,14 @@ needs no Visual C++ runtime, and the license and the notices of all used librari
 - Windows only. macOS and Linux are not supported yet.
 - Spreading a film over monitors of different heights cannot line up perfectly in every mode:
   perfect fit and panorama show small steps at the seams.
-- HbbTV has been tried with ARD (Das Erste), ZDF and La7 only. Other pages may not work, and
-  copy-protected videos will not play.
+- HbbTV has been tried on some real channels. Other pages may not work, and copy-protected
+  videos will not play.
+- Some pages take an address with a bare IP for a developer setup and do not start their videos.
+  If a page comes through a proxy, name it by host in the playlist.
 - Pausing or rewinding the running programme with the broadcaster's own HbbTV bar can show a black
   picture. Close the page with <kbd>Esc</kbd> and pause in the player instead.
-- ARD's media library starts in 540p. HD is chosen in the settings of its video and may have to be
-  chosen again the next time.
+- Some media libraries start in a lower quality. HD is then chosen in the settings of their video
+  and may have to be chosen again the next time.
 - HDR video has not been tested and may look washed out.
 - 4K playback can use more than 1 GB of memory.
 - The NVIDIA app may mistake the fullscreen windows for a game and show its overlay hint. You can

@@ -568,7 +568,10 @@ impl App {
             Some(layer) => Ok(layer.clone()),
             None => hbbtv::Layer::new(window).map(Rc::new).map_err(|e| format!("HbbTV: {e}")),
         };
-        let channel = self.title.as_deref().unwrap_or_default();
+        let name = self.title.as_deref().unwrap_or_default();
+        let entry = self.playlist.as_ref().and_then(|l| l.entries.get(l.current));
+        let triplet = entry.map_or("", |e| e.triplet.as_str());
+        let channel = hbbtv::Channel { name, triplet };
         let page = layer.and_then(|layer| {
             self.hbbtv_layer = Some(layer.clone());
             hbbtv::Page::open(layer, window, place, &url, channel, self.proxy.clone())

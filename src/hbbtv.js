@@ -29,10 +29,13 @@
   const nothing = () => {};
   const list = (items) => Object.assign(items, { item: (i) => items[i] ?? null });
 
-  // Die Kennung im Sendesignal kennen wir nicht, nur den Namen.
+  // Die Kennung aus dem Sendesignal kennt nur die Playlist, sonst bleibt sie 0.
+  const [onid, tsid, sid] = __TRIPLET__;
   const channel = {
     name: __CHANNEL__, ccid: 'ccid:ambiplayer', channelType: 0, idType: 12,
-    onid: 0, tsid: 0, sid: 0, nid: 0,
+    // Die Konstanten eines Channel-Objekts. Seiten sortieren danach Fernsehen und Radio aus.
+    TYPE_TV: 0, TYPE_RADIO: 1, TYPE_OTHER: 2,
+    onid, tsid, sid, nid: onid,
   };
 
   const application = {
@@ -493,8 +496,17 @@
       set(value) { this[broadcast] = value; },
     });
 
+    // Stoppt oder bindet eine Seite das TV-Bild, wartet sie mitunter auf die Meldung darüber,
+    // etwa vor dem Start eines Videos.
+    const tune = (element, state) => {
+      if (element.playState === state) return;
+      element.playState = state;
+      setTimeout(() => {
+        if (element.playState === state) emit(element, 'PlayStateChange', state);
+      });
+    };
     method('getOwnerApplication', () => application);
-    method('bindToCurrentChannel', function () { this.playState = 2; return channel; });
+    method('bindToCurrentChannel', function () { tune(this, 2); return channel; });
     method('createChannelObject', () => channel);
     method('getChannelConfig', () => ({
       currentChannel: channel,
@@ -504,7 +516,7 @@
       'setFullScreen', 'selectComponent', 'unselectComponent',
       'addStreamEventListener', 'removeStreamEventListener']) method(name, nothing);
     method('stop', function () {
-      if (!isMedia(this)) this.playState = 3;
+      if (!isMedia(this)) tune(this, 3);
       else if (current === this) leave();
       return true;
     });
@@ -519,11 +531,30 @@
     value('localSystem', () => ({ deviceID: '', modelName: 'AmbiPlayer', vendorName: 'AmbiPlayer' }));
   }
 
+  // Manche Dialoge sind abgeschottet (Shadow DOM), der Fokus sitzt dann in ihrem Inneren.
+  const focused = () => {
+    let at = document.activeElement || document.body || document.documentElement;
+    while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+    return at;
+  };
+
+  // Ohne echten Fensterfokus malt Chromium dort keinen Rahmen, und man drückte blind,
+  // womöglich auf „Zustimmen“. Den Rahmen zeichnen wir deshalb selbst.
+  let framed = null;
+  setInterval(() => {
+    const at = focused();
+    const now = at && at.getRootNode() !== document ? at : null;
+    if (now === framed) return;
+    if (framed) framed.style.outline = '';
+    if (now) now.style.outline = '4px solid #ff9900';
+    framed = now;
+  }, 200);
+
   const press = (code) => {
-    const target = document.activeElement || document.body || document.documentElement;
+    const target = focused();
     for (const type of ['keydown', 'keyup']) {
       target.dispatchEvent(new KeyboardEvent(type, {
-        keyCode: code, which: code, bubbles: true, cancelable: true,
+        keyCode: code, which: code, bubbles: true, cancelable: true, composed: true,
       }));
     }
   };
