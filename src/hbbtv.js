@@ -47,8 +47,13 @@
   const application = {
     show: nothing, hide: nothing, activateInput: nothing, deactivateInput: nothing,
     destroyApplication: close,
+    // `dvb://current.ait/…` nennt eine Anwendung aus dem Sendesignal, und das gibt es hier
+    // nicht. Wie ein Fernseher, der sie nicht findet, antworten wir mit null: Die Seite nimmt
+    // dann die Web-Adresse. Sonst hielte sie den Wechsel für gelungen und beendete sich.
     createApplication(url) {
-      location.href = new URL(url, location.href).href;
+      const target = URL.parse(url, location.href);
+      if (!target || !/^https?:$/.test(target.protocol)) return null;
+      location.href = target.href;
       return application;
     },
     getFreeMem: () => 100000000,

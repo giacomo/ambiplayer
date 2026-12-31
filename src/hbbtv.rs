@@ -125,10 +125,15 @@ fn origin(address: &str) -> Option<String> {
 }
 
 /// Startoptionen für WebView2. Am Fernseher darf eine Seite jederzeit mit Ton abspielen;
-/// die nachgereichten Tasten hält Chromium dagegen nicht für eine Eingabe. `secure` sind
-/// Adressen, die als sicherer Kontext gelten sollen.
+/// die nachgereichten Tasten hält Chromium dagegen nicht für eine Eingabe. Er ruft auch
+/// `http` als `http` ab: Manche Senderseiten gibt es nur so, und Chromiums Versuch mit
+/// `https` endet dort in einer Warnung statt auf der Seite. `secure` sind Adressen, die als
+/// sicherer Kontext gelten sollen.
 fn arguments(secure: &BTreeSet<String>) -> String {
-    let mut arguments = String::from("--autoplay-policy=no-user-gesture-required");
+    let mut arguments = String::from(
+        "--autoplay-policy=no-user-gesture-required \
+         --disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable",
+    );
     let origins: Vec<_> = secure.iter().filter_map(|a| origin(a)).collect();
     if !origins.is_empty() {
         arguments += " --unsafely-treat-insecure-origin-as-secure=";
@@ -832,7 +837,8 @@ mod tests {
     #[test]
     fn only_plain_origins_are_marked_secure() {
         let list = |a: &[&str]| arguments(&a.iter().map(|a| a.to_string()).collect());
-        let always = "--autoplay-policy=no-user-gesture-required";
+        let always = "--autoplay-policy=no-user-gesture-required \
+                      --disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable";
         assert_eq!(
             list(&["http://Box.lan:5190/app/?a=1", "http://10.0.0.2"]),
             format!("{always} --unsafely-treat-insecure-origin-as-secure=http://10.0.0.2,http://box.lan:5190")
