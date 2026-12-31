@@ -10,7 +10,7 @@ use egui::{
 
 use crate::hbbtv::key;
 use crate::i18n::{Language, Texts};
-use crate::layout::{Fit, Monitor, Others};
+use crate::layout::{Fit, Monitor, Others, Repeat};
 use crate::vlc::{Player, State};
 
 pub enum Action {
@@ -54,6 +54,8 @@ pub enum Action {
     CloseAddress,
     ToggleList,
     PlayEntry(usize),
+    /// Die Wiederholen-Taste.
+    Repeat,
     /// Um so viele Einträge in der Liste weiter.
     Step(isize),
     /// Sender und Programm einblenden.
@@ -91,6 +93,10 @@ pub struct View<'a> {
     pub stopped: Option<&'a str>,
     pub has_list: bool,
     pub list_open: bool,
+    /// Stand der Wiederholen-Taste; `None`, wenn es nichts zu wiederholen gibt.
+    pub repeat: Option<Repeat>,
+    /// Die Liste hat mehr als einen Eintrag.
+    pub several: bool,
     /// Der laufende Sender hat eine erreichbare HbbTV-Seite.
     pub hbbtv: bool,
     /// Die rote Taste in der Leiste.
@@ -136,7 +142,6 @@ fn banner(ui: &mut Ui, t: &Texts, info: &Info, hbbtv: bool) {
         let font = egui::FontId::proportional(size);
         text.text(pos2(left, card.min.y + y), egui::Align2::LEFT_CENTER, content, font, color);
     };
-    let accent = Color32::from_rgb(255, 165, 60);
     write(info.name.to_owned(), 23.0, Color32::WHITE, 24.0);
     if hbbtv {
         let dot = pos2(card.max.x - 68.0, card.min.y + 24.0);
@@ -152,7 +157,7 @@ fn banner(ui: &mut Ui, t: &Texts, info: &Info, hbbtv: bool) {
             painter.rect_filled(track, 1.5, Color32::from_white_alpha(40));
             let mut done = track;
             done.set_width(track.width() * show.progress);
-            painter.rect_filled(done, 1.5, accent);
+            painter.rect_filled(done, 1.5, ACCENT);
         }
         None => write(info.group.to_owned(), 15.0, Color32::from_gray(160), 54.0),
     }
@@ -227,6 +232,29 @@ fn controls(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) -> f32 {
 }
 
 const RED: Color32 = Color32::from_rgb(200, 35, 45);
+const ACCENT: Color32 = Color32::from_rgb(255, 165, 60);
+
+/// Leuchtet, solange wiederholt wird; in einer Liste steht eine 1 darin, wenn nur der
+/// laufende Eintrag gemeint ist.
+fn repeat_button(ui: &mut Ui, view: &View, repeat: Repeat, actions: &mut Vec<Action>) {
+    let t = view.texts;
+    let one = view.several && repeat == Repeat::One;
+    let hint = match repeat {
+        Repeat::Off => t.repeat_off,
+        _ if !view.several => t.repeat_on,
+        Repeat::All => t.repeat_all,
+        Repeat::One => t.repeat_one,
+    };
+    let tint = (repeat != Repeat::Off).then_some(ACCENT);
+    let response = tinted_button(ui, Icon::Repeat, tint);
+    if one {
+        let font = egui::FontId::proportional(9.0);
+        ui.painter().text(response.rect.center(), egui::Align2::CENTER_CENTER, "1", font, ACCENT);
+    }
+    if response.on_hover_text(hint).clicked() {
+        actions.push(Action::Repeat);
+    }
+}
 
 /// Eine Farbtaste der Fernbedienung, wie dort ohne Aufschrift.
 fn colour_button(ui: &mut Ui, fill: Color32) -> Response {
@@ -256,16 +284,22 @@ enum Icon {
     Muted,
     Previous,
     Next,
+    Repeat,
 }
 
 /// Knopf mit selbst gezeichnetem Symbol (die eingebaute Schrift hat keine).
 fn icon_button(ui: &mut Ui, icon: Icon) -> Response {
+    tinted_button(ui, icon, None)
+}
+
+/// Wie `icon_button`, auf Wunsch mit eigener Farbe für das Symbol.
+fn tinted_button(ui: &mut Ui, icon: Icon, tint: Option<Color32>) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(30.0, 20.0), Sense::click());
     let style = ui.style().interact(&response);
     let painter = ui.painter();
     painter.rect_filled(rect, style.corner_radius, style.weak_bg_fill);
 
-    let color = style.fg_stroke.color;
+    let color = tint.unwrap_or(style.fg_stroke.color);
     let c = rect.center();
     let at = |x: f32, y: f32| pos2(c.x + x, c.y + y);
     let fill = |points| painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
@@ -290,6 +324,14 @@ fn icon_button(ui: &mut Ui, icon: Icon) -> Response {
         Icon::Next => {
             fill(vec![at(-5.0, -6.0), at(4.0, 0.0), at(-5.0, 6.0)]);
             bar(4.0, 6.0);
+        }
+        Icon::Repeat => {
+            // Zwei Haken mit Pfeilspitze, die sich zu einem Kreislauf ergänzen.
+            let line = Stroke::new(1.5, color);
+            painter.add(Shape::line(vec![at(-7.0, 1.0), at(-7.0, -4.0), at(3.0, -4.0)], line));
+            painter.add(Shape::line(vec![at(7.0, -1.0), at(7.0, 4.0), at(-3.0, 4.0)], line));
+            fill(vec![at(3.0, -7.0), at(8.0, -4.0), at(3.0, -1.0)]);
+            fill(vec![at(-3.0, 1.0), at(-3.0, 7.0), at(-8.0, 4.0)]);
         }
         Icon::Speaker | Icon::Muted => {
             painter.rect_filled(Rect::from_min_max(at(-7.0, -2.5), at(-3.0, 2.5)), 0.0, color);
@@ -352,6 +394,9 @@ fn button_row(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
     }
     if view.has_list && icon_button(ui, Icon::Next).on_hover_text(t.next).clicked() {
         actions.push(Action::Step(1));
+    }
+    if let Some(repeat) = view.repeat {
+        repeat_button(ui, view, repeat, actions);
     }
 
     ui.separator();

@@ -8,6 +8,7 @@ use ureq::ResponseExt;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 use crate::cache;
+use crate::layout::Repeat;
 
 /// Mehr lesen wir nicht; große Senderlisten liegen bei wenigen Megabyte.
 const LIMIT: u64 = 32 * 1024 * 1024;
@@ -337,6 +338,29 @@ fn is_live(segments: &str) -> bool {
     has("#EXTINF:") && !has("#EXT-X-ENDLIST")
 }
 
+/// Wie es nach dem Ende eines Stücks weitergeht.
+#[derive(Debug, PartialEq)]
+pub enum Then {
+    Stop,
+    /// Dasselbe noch einmal.
+    Again,
+    /// Der Eintrag an dieser Stelle der Liste.
+    Entry(usize),
+}
+
+/// `list`: Platz und Länge der Liste. Von einem `stream` aus wird nicht von selbst
+/// umgeschaltet, denn Sender laufen nicht zu Ende.
+pub fn then(repeat: Repeat, list: Option<(usize, usize)>, stream: bool) -> Then {
+    match list {
+        _ if repeat == Repeat::One => Then::Again,
+        Some((current, count)) if !stream && current + 1 < count => Then::Entry(current + 1),
+        Some((_, count)) if !stream && repeat == Repeat::All && count > 1 => Then::Entry(0),
+        Some((_, count)) if count > 1 => Then::Stop,
+        _ if repeat == Repeat::All => Then::Again,
+        _ => Then::Stop,
+    }
+}
+
 /// Die geladene Liste.
 pub struct Playlist {
     pub entries: Vec<Entry>,
@@ -465,6 +489,21 @@ mod tests {
         let e = list("song.mp3\n", r"C:\Music\mix.m3u");
         assert_eq!(e[0].location, r"C:\Music\song.mp3");
         assert!(is_url("rtsp://camera/1") && !is_url(r"C:\film.mkv"));
+    }
+
+    #[test]
+    fn repeat_decides_what_follows() {
+        use Repeat::{All, Off, One};
+        assert_eq!(then(Off, None, false), Then::Stop);
+        assert_eq!(then(One, None, false), Then::Again);
+        assert_eq!(then(All, None, false), Then::Again);
+        assert_eq!(then(Off, Some((0, 3)), false), Then::Entry(1));
+        assert_eq!(then(Off, Some((2, 3)), false), Then::Stop);
+        assert_eq!(then(All, Some((2, 3)), false), Then::Entry(0));
+        assert_eq!(then(All, Some((0, 1)), false), Then::Again);
+        assert_eq!(then(One, Some((1, 3)), false), Then::Again);
+        // Ein Sender, der abreißt, führt nicht zum nächsten.
+        assert_eq!(then(All, Some((1, 3)), true), Then::Stop);
     }
 
     #[test]

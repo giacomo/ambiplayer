@@ -24,9 +24,9 @@ use crate::gpu::{AmbientSlot, AmbientUniform, Gpu, Surface, begin_black_pass};
 use crate::guide::{self, Guide};
 use crate::hbbtv::{self, key as remote};
 use crate::i18n::Texts;
-use crate::layout::{self, Fit, Found, Monitor, Others, Settings};
+use crate::layout::{self, Fit, Found, Monitor, Others, Repeat, Settings};
 use crate::logos::Logos;
-use crate::playlist::{self, Content, Playlist};
+use crate::playlist::{self, Content, Playlist, Then};
 use crate::playlist_ui::{self, Browser};
 use crate::settings_ui::{self, Canvas, SettingsView};
 use crate::ui::{self, Action};
@@ -871,12 +871,28 @@ impl App {
             let p = p.to_ascii_lowercase();
             remote && (p.ends_with(".m3u8") || p.ends_with(".ts"))
         });
-        if stream || self.length == 0 || self.vod.is_some() {
+        if self.length == 0 || self.vod.is_some() {
             return;
         }
-        if let Some(list) = self.playlist.as_ref().filter(|l| l.current + 1 < l.entries.len()) {
-            self.play_entry(list.current + 1);
+        let list = self.playlist.as_ref().map(|l| (l.current, l.entries.len()));
+        let repeat = if self.live { Repeat::Off } else { self.settings.repeat };
+        match playlist::then(repeat, list, stream) {
+            Then::Stop => {}
+            Then::Again => self.player.restart(),
+            Then::Entry(index) => self.play_entry(index),
         }
+    }
+
+    /// Ob es etwas gibt, das zu Ende geht und sich wiederholen lässt: keine laufende Sendung
+    /// und nichts, was einer HbbTV-Seite gehört.
+    fn repeatable(&self) -> bool {
+        let file = !self.location.is_empty() && !playlist::is_url(&self.location);
+        !self.live && self.vod.is_none() && self.hbbtv.is_none() && (file || self.length > 0)
+    }
+
+    /// Ob die Liste mehr als einen Eintrag hat.
+    fn several(&self) -> bool {
+        self.playlist.as_ref().is_some_and(|l| l.entries.len() > 1)
     }
 
     fn pick_file(&mut self) {
@@ -1651,6 +1667,8 @@ impl App {
             Some(self.wall_uniform(monitor, &span))
         });
         let cinema = self.cinema_light();
+        let repeat = self.repeatable().then_some(self.settings.repeat);
+        let several = self.several();
         let (Some(main), Some(gpu)) = (&mut self.main, &self.gpu) else { return };
         let window = main.surface.window.clone();
 
@@ -1668,6 +1686,8 @@ impl App {
         let closed = !page && (!self.settings.autostart || self.autostarted == self.started);
         let red_key = colour_keys || (!browsing && hbbtv && closed);
         let view = ui::View {
+            repeat,
+            several,
             texts,
             hbbtv,
             red_key,
@@ -1876,6 +1896,12 @@ impl App {
                 None => self.open_hbbtv(true),
             },
             Action::Remote(code) => self.press_page(code),
+            Action::Repeat => {
+                self.settings.repeat = self.settings.repeat.next(self.several());
+                self.settings.save();
+                // Auch mit der Taste soll man im Vollbild sehen, was jetzt gilt.
+                self.last_mouse = Instant::now();
+            }
             Action::ToggleCinema => {
                 self.settings.cinema = !self.settings.cinema;
                 self.settings.save();
@@ -2055,6 +2081,7 @@ impl App {
                 "c" => Action::ToggleCinema,
                 "s" if !self.settings_open => Action::ToggleSpan,
                 "m" => Action::ToggleMute,
+                "w" if !self.settings_open && self.repeatable() => Action::Repeat,
                 "o" => Action::Open,
                 "u" if !self.settings_open => Action::OpenAddress,
                 "l" if !self.settings_open => Action::ToggleList,

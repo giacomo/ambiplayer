@@ -113,6 +113,7 @@ ambiplayer.exe [FILE or ADDRESS] [--fullscreen] [--mute] [--settings] [--focus]
 | <kbd>L</kbd> | Show the list; type to search, <kbd>↑</kbd> <kbd>↓</kbd> and <kbd>Enter</kbd> to choose |
 | <kbd>↑</kbd> <kbd>↓</kbd> | Volume |
 | <kbd>M</kbd> | Mute |
+| <kbd>W</kbd> | Repeat on / off. With a list: off → whole list → this entry |
 | <kbd>A</kbd> | Other screens: ambilight → black → off |
 | <kbd>C</kbd> | Cinema mode: light the black bars on the video screen |
 | <kbd>S</kbd> | Spread the film over several screens |

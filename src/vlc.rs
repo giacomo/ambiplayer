@@ -445,11 +445,16 @@ impl Player {
             },
             State::Paused => unsafe { (self.api.libvlc_media_player_set_pause)(self.player, 0) },
             // Nach dem Ende bzw. Stopp von vorne beginnen.
-            _ if self.path.is_some() => unsafe {
-                (self.api.libvlc_media_player_stop)(self.player);
-                (self.api.libvlc_media_player_play)(self.player);
-            },
+            _ if self.path.is_some() => self.restart(),
             _ => {}
+        }
+    }
+
+    /// Beginnt das Geladene noch einmal von vorne; das letzte Bild bleibt so lange stehen.
+    pub fn restart(&mut self) {
+        unsafe {
+            (self.api.libvlc_media_player_stop)(self.player);
+            (self.api.libvlc_media_player_play)(self.player);
         }
     }
 

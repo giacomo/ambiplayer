@@ -67,6 +67,42 @@ impl Others {
     }
 }
 
+/// Was nach dem Ende eines Stücks wiederholt wird.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Repeat {
+    #[default]
+    Off,
+    /// Nach dem letzten Eintrag der Liste beginnt sie von vorne.
+    All,
+    One,
+}
+
+impl Repeat {
+    const ALL: [Repeat; 3] = [Repeat::Off, Repeat::All, Repeat::One];
+
+    fn code(self) -> &'static str {
+        match self {
+            Repeat::Off => "off",
+            Repeat::All => "all",
+            Repeat::One => "one",
+        }
+    }
+
+    fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.code() == code)
+    }
+
+    /// Der nächste Stand der Taste. Ohne Liste gibt es nur an und aus.
+    pub fn next(self, list: bool) -> Self {
+        match self {
+            Repeat::Off if list => Repeat::All,
+            Repeat::Off => Repeat::One,
+            Repeat::All if list => Repeat::One,
+            Repeat::All | Repeat::One => Repeat::Off,
+        }
+    }
+}
+
 /// Von welcher Kante des Films ein Bildschirm sein Licht bekommt.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Side {
@@ -186,6 +222,7 @@ pub struct Settings {
     pub script: String,
     /// HbbTV-Seiten starten wie am Fernseher von selbst, ohne ihr Menü aufzuklappen.
     pub autostart: bool,
+    pub repeat: Repeat,
 }
 
 impl Default for Settings {
@@ -206,6 +243,7 @@ impl Default for Settings {
             channel: String::new(),
             zoom: 1.0,
             autostart: true,
+            repeat: Repeat::default(),
             positions: BTreeMap::new(),
             tuning: BTreeMap::new(),
             secure: BTreeSet::new(),
@@ -261,6 +299,7 @@ impl Settings {
                 "crop_bars" => s.crop_bars = value.trim() == "1",
                 "cinema" => s.cinema = value.trim() == "1",
                 "autostart" => s.autostart = value.trim() == "1",
+                "repeat" => s.repeat = Repeat::from_code(value.trim()).unwrap_or_default(),
                 "address" => s.address = value.trim().to_owned(),
                 "script" => s.script = value.trim().to_owned(),
                 "channel" => s.channel = value.to_owned(),
@@ -321,6 +360,7 @@ impl Settings {
             self.zoom
         );
         out += &format!("autostart={}\n", self.autostart as u8);
+        out += &format!("repeat={}\n", self.repeat.code());
         let texts = [("address", &self.address), ("channel", &self.channel), ("script", &self.script)];
         for (key, value) in texts {
             if !value.is_empty() {
@@ -519,6 +559,7 @@ mod tests {
             cinema_level: 0.25,
             zoom: 0.5,
             autostart: false,
+            repeat: Repeat::All,
             address: "http://host/list.m3u?a=1&b=2".into(),
             channel: "Das Erste HD".into(),
             ..Settings::default()
@@ -532,8 +573,16 @@ mod tests {
         assert_eq!((back.fit, back.crop_bars, back.cinema), (Fit::Panorama, true, true));
         assert_eq!(back.cinema_level, 0.25);
         assert!(!back.autostart && Settings::parse("").autostart);
+        assert_eq!(back.repeat, Repeat::All);
         assert_eq!((back.address, back.channel), (s.address, s.channel));
         assert_eq!(back.language, Language::German);
+    }
+
+    #[test]
+    fn the_repeat_button_knows_whether_there_is_a_list() {
+        use Repeat::{All, Off, One};
+        assert_eq!([Off, All, One].map(|r| r.next(true)), [All, One, Off]);
+        assert_eq!([Off, All, One].map(|r| r.next(false)), [One, Off, Off]);
     }
 
     #[test]
