@@ -1,8 +1,16 @@
 //! Kleine Windows-Helfer.
 
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::PathBuf;
 
-use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND};
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE, PIPE_WAIT,
+};
 use windows_sys::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
 use windows_sys::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
@@ -13,7 +21,7 @@ use windows_sys::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, HWND_TOPMOST, MB_ICONERROR, MB_OK, MessageBoxW, SWP_NOACTIVATE,
+    ASFW_ANY, AllowSetForegroundWindow, GetForegroundWindow, HWND_TOPMOST, MB_ICONERROR, MB_OK, MessageBoxW, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos,
 };
 
@@ -120,6 +128,75 @@ pub fn on_focus_request(toggle: impl Fn() + Send + 'static) {
     });
 }
 
+/// Unter diesem Namen nimmt der laufende Player Dateien an, je Benutzer einmal.
+pub fn inbox_name() -> String {
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    format!(r"\\.\pipe\AmbiPlayer.open.{user}")
+}
+
+/// Hier gibt ein weiterer Start seine Dateien ab. Windows startet für jede im Explorer
+/// ausgewählte Datei ein eigenes Programm; so landen sie doch in einem Player.
+pub struct Inbox(File);
+
+impl Inbox {
+    /// `None`, wenn schon ein anderer Player unter diesem Namen annimmt.
+    pub fn claim(name: &str) -> Option<Self> {
+        let name = wide(name);
+        // SAFETY: `name` ist nullterminiert.
+        let pipe = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                0,
+                64 * 1024,
+                0,
+                std::ptr::null(),
+            )
+        };
+        // SAFETY: der Griff ist gültig und gehört von hier an der Datei.
+        (pipe != INVALID_HANDLE_VALUE).then(|| Inbox(unsafe { File::from_raw_handle(pipe as _) }))
+    }
+
+    /// Ruft `received` für jede Abgabe auf.
+    pub fn listen(self, received: impl Fn(Vec<PathBuf>) + Send + 'static) {
+        std::thread::spawn(move || {
+            let pipe = self.0;
+            let handle = pipe.as_raw_handle() as HANDLE;
+            loop {
+                // SAFETY: `handle` lebt so lange wie `pipe`. Scheitert das Verbinden, weil
+                // der Absender schon wieder weg ist, liegt seine Nachricht trotzdem bereit.
+                unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) };
+                let mut text = String::new();
+                let read = (&pipe).take(1024 * 1024).read_to_string(&mut text);
+                // SAFETY: wie oben.
+                unsafe { DisconnectNamedPipe(handle) };
+                let files: Vec<PathBuf> = text.lines().map(PathBuf::from).collect();
+                if read.is_ok() && !files.is_empty() {
+                    received(files);
+                }
+            }
+        });
+    }
+}
+
+/// Gibt Dateien an den Player ab, der unter `name` annimmt. `false`, wenn das gerade nicht
+/// geht, etwa weil noch ein anderer Start an der Reihe ist.
+pub fn send_files(name: &str, files: &[PathBuf]) -> bool {
+    let Ok(mut pipe) = std::fs::OpenOptions::new().write(true).open(name) else { return false };
+    let mut text = String::new();
+    for file in files {
+        text += &file.to_string_lossy();
+        text.push('\n');
+    }
+    // Wir wurden gerade angeklickt und dürfen dem Player den Vordergrund überlassen.
+    // SAFETY: nimmt nur eine Prozessnummer entgegen.
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    // `sync_all` wartet, bis der Player alles gelesen hat.
+    pipe.write_all(text.as_bytes()).and_then(|()| pipe.sync_all()).is_ok()
+}
+
 /// Holt ein Fenster wieder über die Taskleiste, ohne ihm die Tastatur zu geben.
 pub fn keep_on_top(hwnd: isize) {
     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
@@ -168,4 +245,29 @@ pub fn utc_offset() -> i64 {
         _ => 0,
     };
     -i64::from(zone.Bias + extra) * 60
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_start_hands_its_files_over() {
+        let name = format!(r"\\.\pipe\AmbiPlayer.test.{}", std::process::id());
+        assert!(!send_files(&name, &["nobody.mp3".into()]));
+        let inbox = Inbox::claim(&name).expect("the name is free");
+        assert!(Inbox::claim(&name).is_none());
+        let (sender, received) = std::sync::mpsc::channel();
+        inbox.listen(move |files| sender.send(files).unwrap());
+        for song in [r"C:\Music\Ärger 1.mp3", r"C:\Music\2.mp3"] {
+            let files = vec![PathBuf::from(song)];
+            // Solange der Player noch mit dem vorigen Start spricht, versucht man es erneut.
+            assert!((0..200).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                send_files(&name, &files)
+            }));
+            let wait = std::time::Duration::from_secs(5);
+            assert_eq!(received.recv_timeout(wait).unwrap(), files);
+        }
+    }
 }

@@ -1,12 +1,20 @@
-"""Builds the release zip: program, license and the notices of all linked libraries.
+"""Builds what a release offers: a zip and an installer, both with program, license and the
+notices of all linked libraries.
 
-Usage: python scripts/package.py
-Writes target/dist/AmbiPlayer-<version>-windows-x64.zip.
+Usage: python scripts/package.py [--exe-only | --exe PATH]
+Writes target/dist/AmbiPlayer-<version>-windows-x64.zip and AmbiPlayer-<version>-setup.exe.
+The installer needs Inno Setup 6 (winget install JRSoftware.InnoSetup).
+
+The release workflow builds in two steps, so that the program can be signed in between: first
+--exe-only, then --exe with the signed program.
 """
 
+import argparse
 import hashlib
 import json
 import os
+import re
+import shutil
 import subprocess
 import zipfile
 from pathlib import Path
@@ -105,8 +113,84 @@ def notices():
     return own["version"], "\n".join(out) + "\n"
 
 
-def main():
-    exe = build()
+def inno_compiler():
+    folders = [("LOCALAPPDATA", "Programs/Inno Setup 6"), ("ProgramFiles(x86)", "Inno Setup 6")]
+    places = [Path(os.environ[name]) / rest / "ISCC.exe" for name, rest in folders if name in os.environ]
+    found = shutil.which("ISCC") or next((str(p) for p in places if p.is_file()), None)
+    if not found:
+        raise SystemExit("Inno Setup 6 is missing: winget install JRSoftware.InnoSetup")
+    return found
+
+
+def extensions(source, name):
+    """A list of file name extensions from the program, so that there is only one of each."""
+    text = (ROOT / "src" / source).read_text(encoding="utf-8")
+    found = re.search(rf"const {name}: &\[&str\] = &\[(.*?)\];", text, re.DOTALL)
+    if not found:
+        raise SystemExit(f"const {name} not found in src/{source}")
+    return re.findall(r'"([^"]+)"', found.group(1))
+
+
+def file_types():
+    """The registry entries of the installer for every file type."""
+    classes = {
+        "Video": extensions("app.rs", "VIDEO"),
+        "Audio": extensions("visualizer.rs", "AUDIO"),
+        "Playlist": ["m3u", "m3u8"],
+    }
+    lines = []
+
+    def entry(key, *rest):
+        lines.append(f'Root: HKA; Subkey: "{key}"; ' + "; ".join(rest))
+
+    for kind, endings in classes.items():
+        for ending in endings:
+            prog = f"AmbiPlayer.{kind}"
+            entry(f"Software\\Classes\\.{ending}\\OpenWithProgids",
+                  f'ValueType: string; ValueName: "{prog}"; ValueData: ""', "Flags: uninsdeletevalue")
+            entry("Software\\Classes\\Applications\\{#Exe}\\SupportedTypes",
+                  f'ValueType: string; ValueName: ".{ending}"; ValueData: ""')
+            entry("Software\\AmbiPlayer\\Capabilities\\FileAssociations",
+                  f'ValueType: string; ValueName: ".{ending}"; ValueData: "{prog}"')
+            if kind == "Playlist":
+                continue
+            verb = f"Software\\Classes\\SystemFileAssociations\\.{ending}\\shell\\AmbiPlayer"
+            entry(verb, 'ValueType: string; ValueData: "{cm:PlayWith}"',
+                  "Flags: uninsdeletekey", "Tasks: contextmenu")
+            entry(verb, 'ValueType: string; ValueName: "Icon"; ValueData: "{app}\\{#Exe},0"',
+                  "Tasks: contextmenu")
+            entry(verb, 'ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"',
+                  "Tasks: contextmenu")
+            entry(verb + "\\command",
+                  'ValueType: string; ValueData: """{app}\\{#Exe}"" --open ""%1"""', "Tasks: contextmenu")
+    return "\n".join(lines) + "\n"
+
+
+def installer(exe, version, third_party):
+    notices_file = DIST / "THIRD-PARTY-LICENSES.txt"
+    notices_file.write_text(third_party, encoding="utf-8")
+    types_file = DIST / "file-types.iss"
+    types_file.write_text(file_types(), encoding="utf-8-sig")
+    defines = {
+        "Version": version,
+        "Program": exe,
+        "Notices": notices_file,
+        "FileTypes": types_file,
+        "OutputDir": DIST,
+    }
+    command = [inno_compiler(), "/Qp", *(f"/D{name}={value}" for name, value in defines.items())]
+    subprocess.run([*command, str(ROOT / "installer" / "AmbiPlayer.iss")], cwd=ROOT, check=True)
+    return DIST / f"AmbiPlayer-{version}-setup.exe"
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def main(program=None):
+    """Returns every file of the release with its SHA-256. Builds the program unless given one."""
+    inno_compiler()  # fails before the long build
+    exe = program or build()
     version, third_party = notices()
     name = f"AmbiPlayer-{version}-windows-x64"
     archive = DIST / f"{name}.zip"
@@ -115,11 +199,24 @@ def main():
         z.write(ROOT / "LICENSE", f"{name}/LICENSE.txt")
         z.write(ROOT / "README.md", f"{name}/README.md")
         z.writestr(f"{name}/THIRD-PARTY-LICENSES.txt", third_party)
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    print(archive)
-    print("sha256", digest)
-    return archive, digest
+    files = [(path, sha256(path)) for path in (installer(exe, version, third_party), archive)]
+    for path, digest in files:
+        print(path)
+        print("sha256", digest)
+    return files
+
+
+def command_line():
+    parser = argparse.ArgumentParser(description="Build the zip and the setup.")
+    step = parser.add_mutually_exclusive_group()
+    step.add_argument("--exe-only", action="store_true", help="only build the program")
+    step.add_argument("--exe", type=Path, help="package this program instead of building one")
+    args = parser.parse_args()
+    if args.exe_only:
+        print(build())
+    else:
+        main(args.exe.resolve() if args.exe else None)
 
 
 if __name__ == "__main__":
-    main()
+    command_line()

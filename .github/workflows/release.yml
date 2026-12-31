@@ -1,0 +1,126 @@
+# Builds the release files from the tagged source and publishes them. Started by hand, it builds
+# them without publishing anything. Signing is skipped until .signpath/README.md is done.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the release notes list the commits since the previous tag
+          persist-credentials: false
+
+      - name: Version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "The tag $env:GITHUB_REF_NAME does not match version $version in Cargo.toml"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Rust
+        run: rustup update stable --no-self-update
+
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          $setup = "$env:RUNNER_TEMP\innosetup.exe"
+          Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732') {
+            throw 'Unexpected Inno Setup download'
+          }
+          Start-Process $setup '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS' -Wait
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Build the program
+        run: python scripts/package.py --exe-only
+
+      # The program is signed first, so that the zip and the setup contain the signed one.
+      - name: Upload the unsigned program
+        if: env.SIGN == 'true'
+        id: program
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-program
+          path: target/dist/x86_64-pc-windows-msvc/release/ambiplayer.exe
+
+      - name: Sign the program
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ambiplayer
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: program
+          github-artifact-id: ${{ steps.program.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+          output-artifact-directory: target/signed
+          # Every request is approved by hand.
+          wait-for-completion-timeout-in-seconds: 3600
+
+      - name: Build zip and setup
+        shell: pwsh
+        run: |
+          $exe = 'target/dist/x86_64-pc-windows-msvc/release/ambiplayer.exe'
+          if ($env:SIGN -eq 'true') { $exe = 'target/signed/ambiplayer.exe' }
+          python scripts/package.py --exe $exe
+
+      - name: Upload the unsigned setup
+        if: env.SIGN == 'true'
+        id: setup
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-setup
+          path: target/dist/AmbiPlayer-${{ steps.version.outputs.version }}-setup.exe
+
+      - name: Sign the setup
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ambiplayer
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: setup
+          github-artifact-id: ${{ steps.setup.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+          output-artifact-directory: target/dist # replaces the unsigned one
+          wait-for-completion-timeout-in-seconds: 3600
+
+      - name: Keep the files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            target/dist/AmbiPlayer-*-setup.exe
+            target/dist/AmbiPlayer-*-windows-x64.zip
+
+      - name: Publish
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $signed = if ($env:SIGN -eq 'true') { '--signed' }
+          python scripts/publish.py $env:GITHUB_REF_NAME $signed

@@ -34,6 +34,13 @@ use crate::visualizer::{self, Visualizer};
 use crate::vlc::{Frame, Player, State};
 
 const HIDE_AFTER: Duration = Duration::from_secs(5);
+/// Die Videodateien im Dateidialog. Der Installer liest diese Zeilen mit.
+const VIDEO: &[&str] = &[
+    "mkv", "mp4", "avi", "mov", "webm", "m4v", "wmv", "flv", "ts", "m2ts", "mpg", "mpeg", "ogv",
+    "3gp", "vob",
+];
+/// So lange wird nach der letzten Datei aus dem Explorer auf weitere gewartet.
+const GATHER: Duration = Duration::from_millis(700);
 /// Erst sind die Nebenbildschirme schwarz, dann blendet das Licht ein.
 const BLACK_PHASE: f32 = 0.35;
 const FADE_PHASE: f32 = 1.2;
@@ -56,6 +63,8 @@ pub enum UserEvent {
     Frame,
     /// Ein Bild der HbbTV-Seite, während sie selbst ein Video zeigt.
     PageFrame(Frame),
+    /// Von einem weiteren Start, siehe `platform::Inbox`.
+    Received(Vec<PathBuf>),
     /// Aus dem Dateidialog; leer, wenn er abgebrochen wurde.
     Picked(Vec<PathBuf>),
     /// Eine Liste ist gelesen: ihr Ort und was darin steht.
@@ -79,6 +88,8 @@ pub enum UserEvent {
 #[derive(Default)]
 pub struct Options {
     pub files: Vec<PathBuf>,
+    /// Aus dem Explorer geöffnet: Weitere Dateien derselben Auswahl kommen noch.
+    pub gather: bool,
     pub fullscreen: bool,
     pub muted: bool,
     pub settings: bool,
@@ -254,8 +265,10 @@ pub struct App {
     last_click: Instant,
     bar_height: f32,
     dialog_open: bool,
-    /// Hineingezogene Dateien. Windows meldet jede einzeln.
+    /// Hineingezogene oder nachgereichte Dateien, die gemeinsam geöffnet werden, und wann.
+    /// Windows meldet jede einzeln.
     dropped: Vec<PathBuf>,
+    open_at: Instant,
 
     last_smooth: Instant,
     light_moving: bool,
@@ -359,6 +372,7 @@ impl App {
             bar_height: 0.0,
             dialog_open: false,
             dropped: Vec::new(),
+            open_at: now,
             last_smooth: now,
             light_moving: false,
             last_state: State::Idle,
@@ -935,10 +949,7 @@ impl App {
         let proxy = self.proxy.clone();
         let t = self.texts();
         std::thread::spawn(move || {
-            let mut media = vec![
-                "mkv", "mp4", "avi", "mov", "webm", "m4v", "wmv", "flv", "ts", "m2ts", "mpg",
-                "mpeg", "ogv", "3gp", "vob",
-            ];
+            let mut media = VIDEO.to_vec();
             media.extend(visualizer::audio_extensions());
             media.extend(["m3u", "m3u8"]);
             let files = rfd::FileDialog::new()
@@ -2296,7 +2307,12 @@ impl ApplicationHandler<UserEvent> for App {
         // Mit `--focus` und ohne Film erscheint das Fenster gar nicht erst.
         let focus = std::mem::take(&mut self.options.focus) && self.options.files.is_empty();
         let files = std::mem::take(&mut self.options.files);
-        self.open_all(files);
+        if self.options.gather {
+            self.dropped = files;
+            self.open_at = Instant::now() + GATHER;
+        } else {
+            self.open_all(files);
+        }
         if self.options.fullscreen {
             self.set_fullscreen(true);
         }
@@ -2396,6 +2412,15 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Hbbtv(request) => self.hbbtv_request(request),
+            UserEvent::Received(files) => {
+                if self.focus.is_some() {
+                    self.toggle_focus();
+                }
+                self.open_settings(false);
+                self.show_player();
+                self.dropped.extend(files);
+                self.open_at = Instant::now() + GATHER;
+            }
             UserEvent::Picked(files) => {
                 self.dialog_open = false;
                 self.suspended = false;
@@ -2523,7 +2548,10 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
-            WindowEvent::DroppedFile(path) => self.dropped.push(path),
+            WindowEvent::DroppedFile(path) => {
+                self.dropped.push(path);
+                self.open_at = Instant::now();
+            }
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. }
                 if event.state == ElementState::Pressed =>
             {
@@ -2535,14 +2563,16 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Erst jetzt sind alle zusammen hineingezogenen Dateien gemeldet.
-        if !self.dropped.is_empty() {
+        if !self.dropped.is_empty() && Instant::now() >= self.open_at {
             let files = std::mem::take(&mut self.dropped);
             self.open_all(files);
         }
         if Instant::now() >= self.next_tick || Instant::now() >= self.monitor_check {
             self.tick(event_loop);
         }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_tick));
+        let waiting = (!self.dropped.is_empty()).then_some(self.open_at);
+        let next = waiting.map_or(self.next_tick, |at| at.min(self.next_tick));
+        event_loop.set_control_flow(ControlFlow::WaitUntil(next));
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {

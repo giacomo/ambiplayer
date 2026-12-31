@@ -68,14 +68,25 @@ the [website](https://giacomo.github.io/ambiplayer/).
 ### Download
 
 1. Install [VLC media player](https://www.videolan.org/) 3.x, **64-bit**, if you do not have it.
-2. Get the `windows-x64.zip` from the [latest release](https://github.com/giacomo/ambiplayer/releases/latest)
-   and unzip it anywhere.
-3. Start `AmbiPlayer.exe`. It is not code-signed, so Windows SmartScreen may warn you: choose
-   **More info**, then **Run anyway**.
+2. Get the `setup.exe` from the [latest release](https://github.com/giacomo/ambiplayer/releases/latest)
+   and run it. It installs for your user only, without administrator rights. If you prefer not to
+   install anything, take the `windows-x64.zip`, unzip it anywhere and start `AmbiPlayer.exe`.
+3. Neither is code-signed, so Windows SmartScreen may warn you: choose **More info**, then
+   **Run anyway**.
 
 Then open a video with the **Open** button or drag a file onto the window, and press
 <kbd>F</kbd> for fullscreen. Several files opened or dropped together play one after another, sorted
 by name. **Address** (<kbd>U</kbd>) opens a stream or a playlist from the network.
+
+### Opening files from Explorer
+
+The setup adds AmbiPlayer to **Open with** and, unless you untick it, **Play with AmbiPlayer** to
+the right-click menu of videos and songs (on Windows 11 under **Show more options**). Files opened
+this way go to the player that is already running, and several selected ones become one list.
+
+To open them with <kbd>Enter</kbd> or a double-click, choose AmbiPlayer as the default for the file
+types in the Windows settings under **Apps → Default apps**. Windows leaves that choice to you; no
+installer can make it.
 
 ### Build from source
 
@@ -278,7 +289,7 @@ folder, the `VLC_DIR` environment variable, then the installed version.
 | `src/i18n.rs` | Interface texts (English, German) |
 | `src/platform.rs` | Windows-specific helpers |
 | `build.rs`, `assets/` | Application icon and the script that draws it |
-| `scripts/`, `release.cmd` | Packaging and publishing releases |
+| `scripts/`, `installer/`, `release.cmd` | Packaging, the setup and publishing releases |
 
 Run the tests with `cargo test`.
 
@@ -291,13 +302,41 @@ Run the tests with `cargo test`.
 .\release 0.2.5      # exactly this version
 ```
 
-One command raises the version number, runs the tests, builds, commits, tags, pushes and publishes
-the GitHub release with the changes since the previous one. It needs a clean `main` branch, Python
-3.8 or newer and a signed-in [GitHub CLI](https://cli.github.com/). Add `--dry-run` to try it
-without committing or publishing anything.
+One command raises the version number, runs the tests, builds, commits, tags and pushes. The
+[release workflow](.github/workflows/release.yml) then builds the files from the tag and publishes
+the GitHub release with the changes since the previous one. The command needs a clean `main` branch,
+Python 3.9 or newer and Inno Setup. Add `--dry-run` to try it without committing or publishing
+anything.
 
-To only build the zip into `target/dist/`, run `python scripts/package.py`. The executable in it
-needs no Visual C++ runtime, and the license and the notices of all used libraries are included.
+To only build the zip and the setup into `target/dist/`, run `python scripts/package.py`. The
+setup needs [Inno Setup](https://jrsoftware.org/isinfo.php) 6
+(`winget install JRSoftware.InnoSetup`). The executable needs no Visual C++ runtime, and the license
+and the notices of all used libraries are included.
+
+## Code signing policy
+
+Releases are **not signed yet**; we are preparing an application to SignPath Foundation. Once it is
+accepted: free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by
+[SignPath Foundation](https://signpath.org/).
+
+- **Committers and reviewers:** [giacomo](https://github.com/giacomo). Changes by others are
+  reviewed before they are merged.
+- **Approvers:** [giacomo](https://github.com/giacomo). Every signing request is approved by hand.
+- **Builds:** the release files are built by GitHub Actions from the tagged source.
+
+### Privacy
+
+AmbiPlayer collects no data, has no telemetry and does not check for updates. It connects to other
+computers only for what you open:
+
+- the streams and playlists whose address or list you open,
+- the programme guide and the channel logos such a list names,
+- for a channel with an HbbTV address, the broadcaster's page. The address is contacted when the
+  channel plays, and the page then loads by itself. With `autostart=0` in
+  `%APPDATA%\AmbiPlayer\settings.txt` it opens only when you ask; the address is still contacted.
+
+Those servers have their own privacy policies, as does the Microsoft Edge WebView2 runtime that
+shows HbbTV pages ([Microsoft Privacy Statement](https://privacy.microsoft.com/privacystatement)).
 
 ## Known limitations
 

@@ -1,4 +1,5 @@
-"""Publishes a new version: raises the version number, tests, builds, tags and releases.
+"""Starts a new version: raises the version number, tests, builds, tags and pushes. The release
+workflow on GitHub then builds the files from the tag and publishes them.
 
 Usage: release patch|minor|major|x.y.z [--dry-run]
 
@@ -65,17 +66,24 @@ def check_ready(tag):
         raise SystemExit(f"origin/{BRANCH} has commits you do not have; pull first")
     if output("git", "tag", "--list", tag):
         raise SystemExit(f"The tag {tag} already exists")
-    run("gh", "auth", "status")
 
 
-def changes():
-    """The commit subjects since the previous release."""
+def changes(current=None):
+    """The commit subjects since the release before `current`."""
     tags = output("git", "tag", "--list", "v*", "--merged", "HEAD", "--sort=-v:refname").split()
+    tags = [tag for tag in tags if tag != current]
     since = [f"{tags[0]}..HEAD"] if tags else ["HEAD"]
     return output("git", "log", "--reverse", "--pretty=- %s", *since)
 
 
-def notes(log, digest):
+def notes(log, files, signed=False):
+    signature = (
+        "Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by "
+        "[SignPath Foundation](https://signpath.org/)."
+        if signed
+        else "Neither is code signed, so Windows SmartScreen may warn on first start."
+    )
+    digests = "\n".join(f"- `{path.name}`: `{digest}`" for path, digest in files)
     return f"""## Changes
 
 {log or "- No changes besides the version number"}
@@ -87,15 +95,18 @@ def notes(log, digest):
 
 ## Installation
 
-Unzip and run `AmbiPlayer.exe`. The program is not code signed, so Windows SmartScreen may warn
-on first start.
+Run the setup, which adds AmbiPlayer to "Open with", or unzip the zip and run `AmbiPlayer.exe`.
+
+{signature}
 
 ## License
 
 GPL-3.0-or-later. The source code of this version is attached below. Notices of the libraries used
 are in `THIRD-PARTY-LICENSES.txt`.
 
-SHA-256 of the zip: `{digest}`
+SHA-256:
+
+{digests}
 """
 
 
@@ -121,10 +132,10 @@ def main():
         # Only brings our own entry in Cargo.lock up to date.
         run("cargo", "update", "--workspace", "--offline")
         run("cargo", "test", "--release", "--locked")
-        archive, digest = package.main()
+        files = package.main()
 
         if args.dry_run:
-            print(f"\nDry run for {tag}. The release notes would be:\n\n{notes(log, digest)}")
+            print(f"\nDry run for {tag}. The release notes would be:\n\n{notes(log, files)}")
             return
         run("git", "add", "Cargo.toml", "Cargo.lock")
         run("git", "commit", "--quiet", "-m", f"Release {version}")
@@ -138,19 +149,7 @@ def main():
     run("git", "tag", "--annotate", tag, "-m", f"AmbiPlayer {version}")
     # Branch and tag together, or neither.
     run("git", "push", "--atomic", "origin", BRANCH, tag)
-    notes_file = package.DIST / "release-notes.md"
-    notes_file.write_text(notes(log, digest), encoding="utf-8")
-    publish = [
-        "gh", "release", "create", tag, str(archive),
-        "--verify-tag", "--title", f"AmbiPlayer {version}", "--notes-file", str(notes_file),
-    ]
-    try:
-        run(*publish)
-    except subprocess.CalledProcessError:
-        raise SystemExit(
-            "The tag is pushed, but creating the release failed. Run this again:\n  "
-            + subprocess.list2cmdline(publish)
-        )
+    print(f"\n{tag} is pushed. GitHub now builds and publishes the release: gh run watch")
 
 
 if __name__ == "__main__":

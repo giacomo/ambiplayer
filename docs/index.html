@@ -98,8 +98,8 @@ footer { border-top: 1px solid var(--line); padding: 28px 0 44px; }
   <h2>Get started</h2>
   <ol>
     <li>Install <a href="https://www.videolan.org/">VLC media player</a> 3.x, <strong>64-bit</strong>, if you do not have it.</li>
-    <li>Download the <code>windows-x64.zip</code> from the <a href="https://github.com/giacomo/ambiplayer/releases/latest">latest release</a> and unzip it anywhere.</li>
-    <li>Start <code>AmbiPlayer.exe</code>. It is not code-signed, so Windows SmartScreen may warn you: choose <strong>More info</strong>, then <strong>Run anyway</strong>.</li>
+    <li>Download the <code>setup.exe</code> from the <a href="https://github.com/giacomo/ambiplayer/releases/latest">latest release</a> and run it, or unzip the <code>windows-x64.zip</code> anywhere.</li>
+    <li>Start AmbiPlayer. It is not code-signed, so Windows SmartScreen may warn you: choose <strong>More info</strong>, then <strong>Run anyway</strong>.</li>
     <li>Open a video, a song or a playlist, then press <kbd>F</kbd> for fullscreen.</li>
   </ol>
   <ul class="keys">
@@ -123,9 +123,27 @@ footer { border-top: 1px solid var(--line); padding: 28px 0 44px; }
   <a href="https://github.com/giacomo/ambiplayer/issues">open an issue</a>. Pull requests are welcome.</p>
 </section>
 
+<section id="signing">
+  <h2>Code signing policy</h2>
+  <p>Releases are <strong>not signed yet</strong>; we are preparing an application to SignPath Foundation.
+  Once it is accepted: free code signing provided by <a href="https://about.signpath.io/">SignPath.io</a>,
+  certificate by <a href="https://signpath.org/">SignPath Foundation</a>.</p>
+  <p>Committers, reviewers and approvers: <a href="https://github.com/giacomo">giacomo</a>. Changes by
+  others are reviewed before they are merged, and every signing request is approved by hand. The release
+  files are built by GitHub Actions from the tagged source.</p>
+  <p><strong>Privacy:</strong> AmbiPlayer collects no data, has no telemetry and does not check for updates.
+  It connects to other computers only for what you open: streams and playlists, the programme guide and
+  logos a playlist names, and for a channel with an HbbTV address the broadcaster's page. That address is
+  contacted when the channel plays, and the page then loads by itself; with <code>autostart=0</code> in
+  <code>%APPDATA%\AmbiPlayer\settings.txt</code> it opens only when you ask. Those servers have their own
+  privacy policies, as does the Microsoft Edge WebView2 runtime that shows HbbTV pages
+  (<a href="https://privacy.microsoft.com/privacystatement">Microsoft Privacy Statement</a>).</p>
+</section>
+
 <footer class="small">
   © 2026 Giacomo Barbalinardo · <a href="https://github.com/giacomo/ambiplayer/blob/main/LICENSE">GPL-3.0-or-later</a>,
-  without any warranty · <a href="https://github.com/giacomo/ambiplayer">Source on GitHub</a>
+  without any warranty · <a href="https://github.com/giacomo/ambiplayer">Source on GitHub</a> ·
+  <a href="#signing">Code signing policy</a>
 </footer>
 </div>
 <script>
