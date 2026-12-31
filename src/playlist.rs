@@ -1,7 +1,7 @@
 //! Wiedergabe- und Senderlisten (M3U/M3U8) aus Dateien oder aus dem Netz.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ureq::ResponseExt;
@@ -13,7 +13,7 @@ use crate::layout::Repeat;
 /// Mehr lesen wir nicht; große Senderlisten liegen bei wenigen Megabyte.
 const LIMIT: u64 = 32 * 1024 * 1024;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Entry {
     pub title: String,
     pub group: String,
@@ -114,16 +114,7 @@ pub fn parse(text: &str, base: &str) -> Content {
     }
     let mut entries = Vec::new();
     let mut guide = None;
-    let empty = || Entry {
-        title: String::new(),
-        group: String::new(),
-        location: String::new(),
-        id: String::new(),
-        logo: String::new(),
-        hbbtv: String::new(),
-        triplet: String::new(),
-    };
-    let mut entry = empty();
+    let mut entry = Entry::default();
     for line in lines() {
         if line.starts_with("#EXTM3U") {
             let address = [attribute(line, "url-tvg"), attribute(line, "x-tvg-url")];
@@ -142,7 +133,7 @@ pub fn parse(text: &str, base: &str) -> Content {
         } else if let Some(name) = line.strip_prefix("#EXTGRP:") {
             entry.group = name.trim().to_owned();
         } else if !line.starts_with('#') {
-            let mut entry = std::mem::replace(&mut entry, empty());
+            let mut entry = std::mem::take(&mut entry);
             entry.location = resolve(base, line);
             if entry.title.is_empty() {
                 let name = line.split(['?', '#']).next().unwrap_or(line);
@@ -210,6 +201,45 @@ pub fn load(location: &str) -> Result<Content, String> {
     }
     reader.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     Ok(parse(&decode(bytes), &base))
+}
+
+/// Vergleichsschlüssel, bei dem „2“ vor „10“ kommt.
+fn natural_key(text: &str) -> String {
+    let mut key = String::new();
+    let mut number = String::new();
+    for c in text.to_lowercase().chars().chain(['\0']) {
+        if c.is_ascii_digit() {
+            number.push(c);
+            continue;
+        }
+        if !number.is_empty() {
+            key += &format!("{number:0>20}");
+            number.clear();
+        }
+        key.push(c);
+    }
+    key
+}
+
+/// Mehrere ausgewählte oder hineingezogene Dateien als Liste, nach Namen geordnet, denn in
+/// welcher Reihenfolge Windows sie nennt, hängt davon ab, welche man angefasst hat.
+/// Listendateien darunter werden durch ihre Einträge ersetzt.
+pub fn from_files(mut files: Vec<PathBuf>) -> Vec<Entry> {
+    files.sort_by_cached_key(|f| natural_key(&f.to_string_lossy()));
+    let mut entries = Vec::new();
+    for file in files {
+        let location = file.to_string_lossy().into_owned();
+        if !is_url(&location)
+            && is_list_file(&file)
+            && let Ok(Content::List { entries: listed, .. }) = load(&location)
+        {
+            entries.extend(listed);
+            continue;
+        }
+        let title = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        entries.push(Entry { title, location, ..Entry::default() });
+    }
+    entries
 }
 
 /// Eine Bildqualität aus der Beschreibung eines HLS-Streams.
@@ -369,6 +399,8 @@ pub struct Playlist {
     /// Titel und Gruppe jedes Eintrags in Kleinbuchstaben, zum Suchen.
     keys: Vec<String>,
     pub current: usize,
+    /// Aus ausgewählten Dateien entstanden, nicht aus einer Liste: keine Sender.
+    pub from_files: bool,
 }
 
 impl Playlist {
@@ -381,7 +413,7 @@ impl Playlist {
             }
         }
         let keys = entries.iter().map(|e| format!("{} {}", e.title, e.group).to_lowercase()).collect();
-        Playlist { entries, groups, keys, current: 0 }
+        Playlist { entries, groups, keys, current: 0, from_files: false }
     }
 
     /// Der Eintrag `delta` Plätze weiter, am Ende wieder von vorne.
@@ -504,6 +536,15 @@ mod tests {
         assert_eq!(then(One, Some((1, 3)), false), Then::Again);
         // Ein Sender, der abreißt, führt nicht zum nächsten.
         assert_eq!(then(All, Some((1, 3)), true), Then::Stop);
+    }
+
+    #[test]
+    fn several_files_become_a_list_in_the_order_of_their_numbers() {
+        let files = ["10 End.mp3", "2 Middle.mp3", "1 Start.flac"];
+        let entries = from_files(files.map(|f| Path::new(r"C:\Music").join(f)).to_vec());
+        let titles: Vec<&str> = entries.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, ["1 Start", "2 Middle", "10 End"]);
+        assert_eq!(entries[0].location, r"C:\Music\1 Start.flac");
     }
 
     #[test]

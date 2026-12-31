@@ -56,7 +56,8 @@ pub enum UserEvent {
     Frame,
     /// Ein Bild der HbbTV-Seite, während sie selbst ein Video zeigt.
     PageFrame(Frame),
-    Picked(Option<PathBuf>),
+    /// Aus dem Dateidialog; leer, wenn er abgebrochen wurde.
+    Picked(Vec<PathBuf>),
     /// Eine Liste ist gelesen: ihr Ort und was darin steht.
     Loaded(String, Result<Content, String>),
     /// Der Programmführer von dieser Adresse.
@@ -77,7 +78,7 @@ pub enum UserEvent {
 
 #[derive(Default)]
 pub struct Options {
-    pub file: Option<PathBuf>,
+    pub files: Vec<PathBuf>,
     pub fullscreen: bool,
     pub muted: bool,
     pub settings: bool,
@@ -253,6 +254,8 @@ pub struct App {
     last_click: Instant,
     bar_height: f32,
     dialog_open: bool,
+    /// Hineingezogene Dateien. Windows meldet jede einzeln.
+    dropped: Vec<PathBuf>,
 
     last_smooth: Instant,
     light_moving: bool,
@@ -355,6 +358,7 @@ impl App {
             last_click: now - Duration::from_secs(5),
             bar_height: 0.0,
             dialog_open: false,
+            dropped: Vec::new(),
             last_smooth: now,
             light_moving: false,
             last_state: State::Idle,
@@ -394,6 +398,32 @@ impl App {
             self.loading = None;
             self.play(&text, None);
         }
+    }
+
+    /// Mehrere Dateien wandern zusammen in die Liste.
+    fn open_all(&mut self, mut files: Vec<PathBuf>) {
+        if files.len() < 2 {
+            if let Some(file) = files.pop() {
+                self.open(file);
+            }
+            return;
+        }
+        let entries = playlist::from_files(files);
+        if entries.is_empty() {
+            self.error = Some(self.texts().empty_list.into());
+            return self.redraw_main();
+        }
+        let mut list = Playlist::new(entries);
+        list.from_files = true;
+        self.loading = None;
+        self.guide = None;
+        self.guide_from = None;
+        self.browser = Browser::default();
+        self.browser.show(&list);
+        // Niemand will gleich suchen, und die Tasten sollen beim Player bleiben.
+        self.browser.focus = false;
+        self.playlist = Some(list);
+        self.play_entry(0);
     }
 
     /// Liest eine Liste im Hintergrund.
@@ -473,8 +503,11 @@ impl App {
         let Some(entry) = list.entries.get(index) else { return };
         list.current = index;
         let (location, title) = (entry.location.clone(), entry.title.clone());
-        self.settings.channel = title.clone();
-        self.settings.save();
+        // Ein Lied soll nicht den zuletzt gesehenen Sender verdrängen.
+        if !list.from_files {
+            self.settings.channel = title.clone();
+            self.settings.save();
+        }
         self.loading = None;
         self.play(&location, Some(title));
     }
@@ -908,12 +941,12 @@ impl App {
             ];
             media.extend(visualizer::audio_extensions());
             media.extend(["m3u", "m3u8"]);
-            let file = rfd::FileDialog::new()
+            let files = rfd::FileDialog::new()
                 .set_title(t.open_video)
                 .add_filter(t.videos, &media)
                 .add_filter(t.all_files, &["*"])
-                .pick_file();
-            let _ = proxy.send_event(UserEvent::Picked(file));
+                .pick_files();
+            let _ = proxy.send_event(UserEvent::Picked(files.unwrap_or_default()));
         });
     }
 
@@ -1640,7 +1673,9 @@ impl App {
                 || self.preparing
                 || self.player.state() == State::Loading);
         // Einträge einer Liste bekommen die ausführliche Karte.
-        let entry = self.playlist.as_ref().and_then(|l| l.entries.get(l.current));
+        // Ausgewählte Dateien sind keine Sender, für sie genügt der Name.
+        let channels = self.playlist.as_ref().filter(|l| !l.from_files);
+        let entry = channels.and_then(|l| l.entries.get(l.current));
         let info = entry.filter(|_| announce && !self.browser.open).map(|entry| {
             let (time, offset) = (guide::now(), crate::platform::utc_offset());
             let (current, next) = self
@@ -2259,10 +2294,9 @@ impl ApplicationHandler<UserEvent> for App {
         }
 
         // Mit `--focus` und ohne Film erscheint das Fenster gar nicht erst.
-        let focus = std::mem::take(&mut self.options.focus) && self.options.file.is_none();
-        if let Some(file) = self.options.file.take() {
-            self.open(file);
-        }
+        let focus = std::mem::take(&mut self.options.focus) && self.options.files.is_empty();
+        let files = std::mem::take(&mut self.options.files);
+        self.open_all(files);
         if self.options.fullscreen {
             self.set_fullscreen(true);
         }
@@ -2362,13 +2396,11 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Hbbtv(request) => self.hbbtv_request(request),
-            UserEvent::Picked(file) => {
+            UserEvent::Picked(files) => {
                 self.dialog_open = false;
                 self.suspended = false;
                 self.monitor_check = Instant::now();
-                if let Some(file) = file {
-                    self.open(file);
-                }
+                self.open_all(files);
             }
         }
     }
@@ -2491,7 +2523,7 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
-            WindowEvent::DroppedFile(path) => self.open(path),
+            WindowEvent::DroppedFile(path) => self.dropped.push(path),
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. }
                 if event.state == ElementState::Pressed =>
             {
@@ -2502,6 +2534,11 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Erst jetzt sind alle zusammen hineingezogenen Dateien gemeldet.
+        if !self.dropped.is_empty() {
+            let files = std::mem::take(&mut self.dropped);
+            self.open_all(files);
+        }
         if Instant::now() >= self.next_tick || Instant::now() >= self.monitor_check {
             self.tick(event_loop);
         }

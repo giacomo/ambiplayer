@@ -74,7 +74,8 @@ the [website](https://giacomo.github.io/ambiplayer/).
    **More info**, then **Run anyway**.
 
 Then open a video with the **Open** button or drag a file onto the window, and press
-<kbd>F</kbd> for fullscreen. **Address** (<kbd>U</kbd>) opens a stream or a playlist from the network.
+<kbd>F</kbd> for fullscreen. Several files opened or dropped together play one after another, sorted
+by name. **Address** (<kbd>U</kbd>) opens a stream or a playlist from the network.
 
 ### Build from source
 
@@ -88,7 +89,7 @@ cargo build --release
 ### Command line
 
 ```
-ambiplayer.exe [FILE or ADDRESS] [--fullscreen] [--mute] [--settings] [--focus]
+ambiplayer.exe [FILES or ADDRESS] [--fullscreen] [--mute] [--settings] [--focus]
 ```
 
 | Option | Effect |
@@ -102,7 +103,7 @@ ambiplayer.exe [FILE or ADDRESS] [--fullscreen] [--mute] [--settings] [--focus]
 
 | Input | Action |
 |---|---|
-| <kbd>O</kbd> or drag and drop | Open a video |
+| <kbd>O</kbd> or drag and drop | Open videos or songs; several at once become a list |
 | <kbd>F</kbd> or double-click | Toggle fullscreen |
 | <kbd>Space</kbd> | Play / pause |
 | <kbd>←</kbd> <kbd>→</kbd> | Seek 5 seconds |

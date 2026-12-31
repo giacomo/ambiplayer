@@ -1,6 +1,6 @@
 //! AmbiPlayer: kleiner Videoplayer mit Ambilight auf den übrigen Bildschirmen.
 //!
-//! Aufruf: ambiplayer.exe [Datei oder Adresse] [--fullscreen] [--mute] [--settings] [--focus]
+//! Aufruf: ambiplayer.exe [Dateien oder Adresse] [--fullscreen] [--mute] [--settings] [--focus]
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -38,7 +38,7 @@ fn main() {
             Some("--mute") => options.muted = true,
             Some("--settings") => options.settings = true,
             Some("--focus") => options.focus = true,
-            _ => options.file = Some(arg.into()),
+            _ => options.files.push(arg.into()),
         }
     }
 
