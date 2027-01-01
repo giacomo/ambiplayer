@@ -147,12 +147,17 @@ pub fn parse(text: &str, base: &str) -> Content {
 }
 
 pub(crate) fn agent() -> ureq::Agent {
+    agent_waiting(Duration::from_secs(20))
+}
+
+/// Wie `agent`, gibt aber erst nach `wait` auf.
+pub(crate) fn agent_waiting(wait: Duration) -> ureq::Agent {
     let tls = TlsConfig::builder()
         .provider(TlsProvider::NativeTls)
         .root_certs(RootCerts::PlatformVerifier)
         .build();
     let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(20)))
+        .timeout_global(Some(wait))
         .tls_config(tls)
         .build();
     ureq::Agent::new_with_config(config)

@@ -20,6 +20,7 @@ mod playlist_ui;
 mod settings_ui;
 mod taskbar;
 mod tray;
+mod update;
 mod ui;
 mod visualizer;
 mod vlc;

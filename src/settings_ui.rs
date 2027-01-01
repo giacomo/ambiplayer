@@ -10,6 +10,7 @@ use egui::{
 use crate::i18n::Language;
 use crate::layout::{Monitor, Others, Side, Tuning};
 use crate::ui::{Action, level_slider, others_name};
+use crate::update::{self, Update};
 
 pub struct SettingsView<'a> {
     pub language: Language,
@@ -27,6 +28,7 @@ pub struct SettingsView<'a> {
     pub tuning: &'a BTreeMap<String, Tuning>,
     /// Bildschirme, die im Fokus-Modus schwarz werden.
     pub focus: &'a BTreeSet<String>,
+    pub update: &'a Update,
 }
 
 /// Abbildung Desktop -> Zeichenfläche. Bleibt während des Ziehens eingefroren.
@@ -119,6 +121,7 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, canvas: &mut Option<Canvas>, actio
                 }
             }
         });
+        ui.horizontal(|ui| update_row(ui, view, actions));
     });
 
     let area = ui.available_rect_before_wrap();
@@ -191,6 +194,37 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, canvas: &mut Option<Canvas>, actio
             FontId::proportional((size * 0.35).clamp(9.0, 14.0)),
             Color32::from_gray(220),
         );
+    }
+}
+
+/// Laufende Version und die Suche nach einer neueren.
+fn update_row(ui: &mut Ui, view: &SettingsView, actions: &mut Vec<Action>) {
+    let t = view.language.texts();
+    ui.label(format!("AmbiPlayer {}", update::VERSION));
+    ui.add_space(12.0);
+    match view.update {
+        Update::Checking => _ = ui.label(t.update_checking),
+        Update::Loading => _ = ui.label(t.update_loading),
+        Update::Found(release) => {
+            ui.strong(format!("{} {}", t.update_found, release.version));
+            let (name, hint) = match release.setup {
+                Some(_) => (t.update_install, t.update_install_hint),
+                None => (t.update_page, update::PAGE),
+            };
+            if ui.button(name).on_hover_text(hint).clicked() {
+                actions.push(Action::InstallUpdate);
+            }
+        }
+        state => {
+            if ui.button(t.update_check).clicked() {
+                actions.push(Action::CheckUpdate);
+            }
+            match state {
+                Update::Current => _ = ui.label(t.update_current),
+                Update::Failed(e) => _ = ui.label(format!("{} {e}", t.update_failed)),
+                _ => {}
+            }
+        }
     }
 }
 
@@ -275,6 +309,7 @@ mod tests {
             selected: None,
             tuning: &BTreeMap::new(),
             focus: &BTreeSet::new(),
+            update: &Update::Idle,
         };
         let context = egui::Context::default();
         let mut canvas = None;

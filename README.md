@@ -88,6 +88,13 @@ To open them with <kbd>Enter</kbd> or a double-click, choose AmbiPlayer as the d
 types in the Windows settings under **Apps → Default apps**. Windows leaves that choice to you; no
 installer can make it.
 
+### Updating
+
+Open the settings (<kbd>E</kbd>) and click **Check for updates**. If there is a newer version,
+**Install and restart** downloads its setup, checks it against the SHA-256 that GitHub lists for it,
+installs it and opens AmbiPlayer again. The zip version opens the download page instead. AmbiPlayer
+never looks for updates on its own.
+
 ### Build from source
 
 ```powershell
@@ -326,9 +333,12 @@ accepted: free code signing provided by [SignPath.io](https://about.signpath.io/
 
 ### Privacy
 
-AmbiPlayer collects no data, has no telemetry and does not check for updates. It connects to other
-computers only for what you open:
+AmbiPlayer collects no data and has no telemetry. It connects to other computers only for what you
+open or ask for:
 
+- GitHub, when you click **Check for updates** in the settings, and to download the setup when you
+  click **Install and restart**
+  ([GitHub Privacy Statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)),
 - the streams and playlists whose address or list you open,
 - the programme guide and the channel logos such a list names,
 - for a channel with an HbbTV address, the broadcaster's page. The address is contacted when the

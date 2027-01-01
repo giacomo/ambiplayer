@@ -34,6 +34,8 @@ pub enum Action {
     OpenSettings,
     Language(Language),
     CloseSettings,
+    CheckUpdate,
+    InstallUpdate,
     Preview(bool),
     ResetLayout,
     /// Index und neue Position auf der Zeichenfläche.

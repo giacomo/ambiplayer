@@ -29,6 +29,7 @@ use crate::logos::Logos;
 use crate::playlist::{self, Content, Playlist, Then};
 use crate::playlist_ui::{self, Browser};
 use crate::settings_ui::{self, Canvas, SettingsView};
+use crate::update::{self, Release, Update};
 use crate::ui::{self, Action};
 use crate::visualizer::{self, Visualizer};
 use crate::vlc::{Frame, Player, State};
@@ -83,6 +84,10 @@ pub enum UserEvent {
     HbbtvChecked(u64, String, bool),
     /// Die HbbTV-Seite bittet den Player um etwas.
     Hbbtv(hbbtv::Request),
+    /// Antwort auf die Suche nach einer neueren Version.
+    UpdateChecked(Result<Option<Release>, String>),
+    /// Das geladene und geprüfte Setup.
+    UpdateLoaded(Result<PathBuf, String>),
 }
 
 #[derive(Default)]
@@ -229,6 +234,7 @@ pub struct App {
     settings: Settings,
     monitors: Vec<Monitor>,
     settings_open: bool,
+    update: Update,
     /// Nummern und Testlicht zeigen, solange die Einstellungen offen sind.
     preview: bool,
     test_light: LightMap,
@@ -347,6 +353,7 @@ impl App {
             settings,
             monitors: Vec::new(),
             settings_open: false,
+            update: Update::default(),
             preview: true,
             test_light: LightMap::test_pattern(),
             canvas: None,
@@ -1776,6 +1783,7 @@ impl App {
             selected: self.selected.as_deref(),
             tuning: &self.settings.tuning,
             focus: &self.settings.focus,
+            update: &self.update,
         });
         let canvas = &mut self.canvas;
         let (list, browser) = (self.playlist.as_ref(), &mut self.browser);
@@ -1884,6 +1892,35 @@ impl App {
         self.monitor_check = Instant::now();
     }
 
+    fn check_update(&mut self) {
+        if matches!(self.update, Update::Checking | Update::Loading) {
+            return;
+        }
+        self.update = Update::Checking;
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let _ = proxy.send_event(UserEvent::UpdateChecked(update::check()));
+        });
+        self.redraw_main();
+    }
+
+    /// Lädt das Setup; wo das nicht geht, öffnet sich die Download-Seite.
+    fn install_update(&mut self) {
+        let Update::Found(release) = &self.update else { return };
+        let Some(setup) = release.setup.clone() else {
+            crate::platform::open_page(update::PAGE);
+            return;
+        };
+        let version = release.version.clone();
+        self.update = Update::Loading;
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let loaded = update::download(&setup, &version);
+            let _ = proxy.send_event(UserEvent::UpdateLoaded(loaded));
+        });
+        self.redraw_main();
+    }
+
     fn apply_span(&mut self, change: impl FnOnce(&mut Self)) {
         change(self);
         self.settings.save();
@@ -1979,6 +2016,8 @@ impl App {
                 self.error = None;
             }
             Action::CloseSettings => self.open_settings(false),
+            Action::CheckUpdate => self.check_update(),
+            Action::InstallUpdate => self.install_update(),
             Action::Preview(on) => {
                 self.preview = on;
                 self.monitor_check = Instant::now();
@@ -2412,6 +2451,25 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Hbbtv(request) => self.hbbtv_request(request),
+            UserEvent::UpdateChecked(found) => {
+                self.update = match found {
+                    Ok(Some(release)) => Update::Found(release),
+                    Ok(None) => Update::Current,
+                    Err(e) => Update::Failed(e),
+                };
+                self.redraw_main();
+            }
+            UserEvent::UpdateLoaded(setup) => match setup.and_then(|setup| update::install(&setup)) {
+                // Das Setup ersetzt das Programm und startet es danach neu.
+                Ok(()) => {
+                    self.settings.save();
+                    self.quit(event_loop);
+                }
+                Err(e) => {
+                    self.update = Update::Failed(e);
+                    self.redraw_main();
+                }
+            },
             UserEvent::Received(files) => {
                 if self.focus.is_some() {
                     self.toggle_focus();

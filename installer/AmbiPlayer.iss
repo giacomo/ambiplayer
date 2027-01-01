@@ -86,6 +86,8 @@ Root: HKA; Subkey: "Software\Classes\{#Id}\shell\open\command"; ValueType: strin
 [Run]
 Filename: "ms-settings:defaultapps?registeredAppUser=AmbiPlayer"; Description: "{cm:DefaultApps}"; Flags: postinstall shellexec skipifsilent unchecked
 Filename: "{app}\{#Exe}"; Description: "{cm:LaunchProgram,AmbiPlayer}"; Flags: postinstall nowait skipifsilent
+; The player updating itself runs the setup silently and wants to be opened again.
+Filename: "{app}\{#Exe}"; Flags: nowait; Check: Relaunch
 
 [Code]
 function HasVlc: Boolean;
@@ -94,6 +96,11 @@ var
 begin
   Result := RegQueryStringValue(HKLM64, 'SOFTWARE\VideoLAN\VLC', 'InstallDir', Folder)
     and FileExists(AddBackslash(Folder) + 'libvlc.dll');
+end;
+
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
 end;
 
 procedure CurPageChanged(CurPageID: Integer);

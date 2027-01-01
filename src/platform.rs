@@ -6,6 +6,8 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::PathBuf;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_REJECT_REMOTE_CLIENTS,
@@ -27,6 +29,36 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
+}
+
+/// SHA-256 als Hexziffern, berechnet von Windows.
+pub fn sha256(data: &[u8]) -> Option<String> {
+    let length = u32::try_from(data.len()).ok()?;
+    let mut hash = [0u8; 32];
+    // SAFETY: Eingabe und Ausgabe sind so lang wie angegeben, ein Schlüssel wird nicht
+    // übergeben, und der Algorithmus ist ein festes Pseudo-Handle.
+    let status = unsafe {
+        BCryptHash(
+            BCRYPT_SHA256_ALG_HANDLE,
+            std::ptr::null(),
+            0,
+            data.as_ptr(),
+            length,
+            hash.as_mut_ptr(),
+            hash.len() as u32,
+        )
+    };
+    (status == 0).then(|| hash.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Öffnet eine Webseite im Browser des Nutzers.
+pub fn open_page(url: &str) {
+    let (verb, url) = (wide("open"), wide(url));
+    let none = std::ptr::null();
+    // SAFETY: Beide Zeichenketten sind nullterminiert und leben über den Aufruf hinaus.
+    unsafe {
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), url.as_ptr(), none, none, 1);
+    }
 }
 
 pub fn vlc_install_dir() -> Option<PathBuf> {
